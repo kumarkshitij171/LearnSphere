@@ -978,3 +978,424 @@ Each phase leaves the app working exactly as today until the next one lands.
 5. **Monaco** (`../frontend/SYSTEM_DESIGN.md` Part IV) is ~3 MB, loaded only on the
    admin route. It is VS Code's own editor, which is what makes it *look and behave*
    like VS Code. Acceptable?
+
+---
+
+# Part V — Public course pages, free previews and instructor profiles
+
+Status: **design for review — no code written.** Decisions agreed with the user on
+12 Nov 2026 (§21.2). Screens: `../frontend/SYSTEM_DESIGN.md` Part IX. Schema:
+`../DATABASE_DESIGN.md` §3.
+
+## 21. HLD
+
+### 21.1 Purpose — and what it is explicitly not
+
+How a course looks before it is bought:
+
+1. **Anyone can view a course page and an instructor's profile**, logged in or not.
+   Watching anything still needs a login.
+2. **Free preview lessons**: an instructor marks up to 2 lessons of a paid course;
+   any logged-in user can watch them without buying.
+3. **Every lesson shows its thumbnail** on the course page, locked ones included.
+   Today a non-buyer sees titles only — the reported bug.
+
+Not part of this: a public `/explore` (§24 Q1), avatar upload (initials until then),
+protected playback (video-transcoder Phase 4 — §21.3 only states what its check must
+allow), SEO beyond page titles, redirects from an old username.
+
+### 21.2 Decisions (agreed)
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | Course page and instructor profile are public; playing a lesson, preview included, needs a login | browsing should not need an account; watching ties a viewer to progress and to the future playback check |
+| D2 | Profile URL is a readable handle, `/instructors/{username}` — unique, lowercase | shareable; a cuid is not |
+| D3 | At most **2** preview lessons per paid course, chosen by the instructor | enough to sample; a cap stops a paid course being mostly free |
+| D4 | Locked-lesson thumbnails come from an id-free route that **streams** the image | §21.3 |
+| D5 | Instructor bio: optional, plain text, ≤ 500 characters | plain text needs no HTML sanitiser |
+| D6 | The instructor's email leaves every course response (Phase 0) | `instructorSelect` returns `email`, so any logged-in user can read it today — a PII leak whether or not this ships |
+
+### 21.3 The constraint that shapes it: a lesson id is a stream key
+
+`video-transcoder` serves `/api/video-transcoder/hls/{videoId}/…` with no check, so
+knowing a lesson's id is enough to stream it. That is why `getCourse` gives non-buyers
+titles and durations only, and why thumbnails cannot just be added to that list: both
+thumbnail URLs carry the id (`/video-upload/{videoId}/thumbnail`,
+`hls/{videoId}/poster.jpg`), and so does an uploaded thumbnail's S3 key
+(`lesson-thumbnails/{videoId}/…`).
+
+Until playback is protected:
+
+- a **locked** lesson is addressed as `(courseId, position)`; the backend resolves it
+  and streams the bytes — never a redirect, whose `Location` would expose the key;
+- a **preview** lesson's id goes to logged-in viewers only — sending it is what makes
+  the preview playable;
+- an anonymous viewer receives no lesson ids at all.
+
+When protected playback lands, its entitlement check is
+`owner || admin || enrolled || (lesson.isPreview && logged in)`; the id-free
+thumbnail route stays harmless and can be kept.
+
+### 21.4 Data flow
+
+```
+anonymous ───── GET /courses/:id ───────────────▶ optionalAuth → course + curriculum, no ids
+          ───── GET /courses/:id/lessons/:n/thumbnail ─▶ S3 GetObject → image bytes
+          ───── GET /instructors/:username ──────▶ public profile + published courses
+
+logged in, not bought ── the same, plus videoId on preview lessons
+                      ── GET /video-upload/:videoId (a preview) → playback metadata → HLS
+
+owner / admin / enrolled ── unchanged: full videos[] with ids
+```
+
+No new service, topic or event: all of it is `backend/`, schema `public`.
+
+## 22. LLD
+
+### 22.1 Schema — one migration, `public_profiles_and_previews`
+
+```prisma
+model User {
+  // …
+  username String? @unique @db.VarChar(30) // lowercase; instructors only
+  bio      String? @db.VarChar(500)
+}
+
+model Video {
+  // …
+  isPreview Boolean @default(false)
+}
+```
+
+- `username` is nullable — students do not need one. Stored lowercase, so the unique
+  index is case-insensitive in effect. Pattern `^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$`
+  (3–30 characters, letters, digits, inner hyphens), not reserved: `admin`, `api`,
+  `me`, `new`, `settings`, `studio`, `explore`, `instructors`, `courses`, `login`,
+  `signup`, `support`, `help`, `learnsphere`.
+- **Assigned automatically** when an instructor request is approved
+  (`instructorRequest.service`), and on first course creation if still null (admins
+  author courses too): `slugify(name)`, then `-2`, `-3`… on a unique violation, at most
+  5 tries, then a random 4-digit suffix.
+- **Backfill** (additive first, `DATABASE_DESIGN.md` §8.2):
+  `scripts/backfill-usernames.ts`, idempotent, for every INSTRUCTOR and every author of
+  a course; `npm run backfill:usernames`, run once after the migration.
+
+### 22.2 `optionalAuth`
+
+`middleware/auth.ts` gains `optionalAuth`, reading the token from the same three
+places as `isAuthenticated`:
+
+| Token | Result |
+|---|---|
+| none | anonymous — `req.user` undefined |
+| valid | `req.user`, as today |
+| expired or bad signature | **401** |
+
+The 401 matters: the frontend interceptor refreshes on it. Treating an expired token
+as anonymous would show a logged-in user the logged-out page and never refresh.
+
+### 22.3 API
+
+**`GET /api/v1/courses/:courseId`** — `isAuthenticated` → `optionalAuth`. Owner, admin
+and enrolled are unchanged; a draft is still 404 to everyone else, anonymous included.
+For a viewer without access, `curriculum` entries become:
+
+```ts
+{
+  position: number;      // 1-based over READY lessons, ordered by createdAt
+  title: string;
+  duration: number | null;
+  isPreview: boolean;
+  thumbnailUrl: string;  // /api/v1/courses/:courseId/lessons/:position/thumbnail?v=<updatedAt epoch>
+  videoId?: string;      // only when isPreview and the viewer is logged in
+}
+```
+
+`instructor` becomes `{ id, name, username, avatar }` in every course response.
+
+**`GET /api/v1/courses/:courseId/lessons/:position/thumbnail`** — public.
+
+- 404 unless the course is published and `position` names a READY lesson.
+- Source: the uploaded thumbnail (course-assets bucket), else the transcoder's
+  `{videoId}/poster.jpg` in the processed bucket — so the backend gains
+  `S3_PROCESSED_VIDEO_BUCKET` (today read only by the transcoder).
+- Streams `GetObject` with its `Content-Type`. `Cache-Control: public,
+  max-age=31536000, immutable` when `v` is present, `max-age=300` without.
+- Positions shift when a lesson is added or deleted. `v` comes from the resolved
+  lesson's `updatedAt`, so a shifted position is a new URL, never a stale cached image.
+  An opaque per-lesson id would avoid the shift but costs a column; not worth it with
+  protected playback on the way.
+- Served at upload size (this bug's thumbnail is 2.2 MB). Resizing: §24 Q3.
+
+**`GET /api/v1/instructors/:username`** — public, `optionalAuth`.
+
+```ts
+{
+  success: true,
+  instructor: {
+    username: string, name: string, avatar: string | null, bio: string | null,
+    memberSince: string,                       // ISO date
+    stats: { courses: number, students: number },
+  },
+  courses: CourseSummary[],  // published with ≥ 1 READY lesson: the catalogue rule
+  isMe: boolean,
+}
+```
+
+- 404 when no user has the username, or the user is neither INSTRUCTOR nor the author
+  of a published course.
+- `students`: distinct users with an active enrolment (`revokedAt` null) across their
+  courses.
+- Never `email`, `role` or `isVerified`.
+
+**`PATCH /api/v1/users/me/profile`** — logged in, INSTRUCTOR or ADMIN.
+`{ username?, bio? }`, Joi-validated. `bio` is trimmed and `""` stores null.
+
+**`GET /api/v1/users/username-available?username=`** — logged in. `{ available,
+reason? }` for the Studio form's live check; the PATCH remains the arbiter.
+
+**`PATCH /api/v1/video-upload/:videoId`** (edit lesson) — accepts `isPreview`.
+
+- Owner only, as today. Paid courses only.
+- The cap is checked in one transaction: `SELECT … FROM "Course" WHERE id = $1 FOR
+  UPDATE`, count the other previews, refuse at 2. The lock stops two concurrent
+  toggles both passing the count.
+- A preview that later fails or is deleted simply stops counting.
+
+**`GET /api/v1/video-upload/:videoId`** (playback metadata) — the enrolment check
+becomes `owner || admin || enrolled || (video.isPreview && course published)`. The
+route already requires a login, which is D1.
+
+### 22.4 Errors
+
+| Case | Answer |
+|---|---|
+| unknown username, or not an instructor | 404 |
+| username taken | 409 `USERNAME_TAKEN` |
+| username malformed or reserved | 400, naming the rule |
+| a third preview | 409 `PREVIEW_LIMIT` |
+| preview on a free course | 400 — every lesson is already free |
+| no thumbnail at that position | 404; the frontend falls back to a title card |
+
+### 22.5 Files
+
+| File | Change |
+|---|---|
+| `prisma/schema.prisma` + migration | §22.1 |
+| `middleware/auth.ts` | `optionalAuth` |
+| `services/course.service.ts` | `instructorSelect` without `email`; curriculum builder |
+| `services/profile.service.ts` (new) | username rules, generation, public profile |
+| `controllers/profile.controller.ts`, `routes/profile.routes.ts` (new) | `/instructors/:username`, `/users/me/profile`, `/users/username-available` |
+| `controllers/course.controller.ts` | `getCourse` curriculum; the position thumbnail route |
+| `controllers/videoUpload.controller.ts` | preview cap; playback check |
+| `services/instructorRequest.service.ts` | assign a username on approval |
+| `scripts/backfill-usernames.ts` | §22.1 |
+| `tests/` | username rules and collisions; public routes logged out and in; the cap, including two concurrent toggles; the playback check |
+
+## 23. Phases
+
+| Phase | Ships | Verify |
+|---|---|---|
+| **0** | Instructor email out of every course response | `GET /courses` and `/courses/:id` carry no `email`; nothing in the frontend reads it |
+| **1** | Public course page and lesson thumbnails: `optionalAuth`, the curriculum fields, the position route; frontend public shell, "Log in to buy" with a return path | logged out, `/courses/:id` renders and every lesson shows its image; no lesson id in the response or the page; logging in from it lands back on the course |
+| **2** | Usernames and instructor profile: schema, backfill, auto-assign, profile and edit endpoints; `/instructors/[username]`, the Studio profile form, instructor links | logged out, `/instructors/<handle>` lists published courses only; changing the handle in Studio moves the page; a taken handle is refused |
+| **3** | Free previews: `isPreview`, the cap, the playback check; Studio toggle, badges, preview playback | a logged-in non-buyer plays a preview and gets 403 on a locked lesson; logged out sees "Log in to watch"; a third preview is refused |
+| — | **Deferred** | public `/explore`, avatar upload, thumbnail resizing, username redirects, protected playback |
+
+Phase 1 first because it is the reported bug. Phase 0 stands alone because it is a
+privacy fix worth shipping by itself.
+
+## 24. Open questions
+
+1. **Public catalogue.** Profiles list courses publicly while `/explore` needs a login.
+   Make `/explore` public later, or fold it into Phase 1?
+2. **Usernames for students.** Instructors only for now. Should every user get a
+   handle (for future reviews or comments)?
+3. **Thumbnail size.** Resize uploads to a fixed width (say 640 px) when they are
+   confirmed? A 2 MB image becomes ~60 KB on every course page.
+
+---
+
+# Part VI — Lesson lifecycle events and lesson lookups, for ai-service
+
+Status: **design for review — no code written (24 Nov 2026).** This part is the
+backend's side of the contract in `../ai-service/SYSTEM_DESIGN.md` §6. It ships as that
+document's Phase 0.
+
+## 25. HLD
+
+### 25.1 Purpose — and what it is explicitly not
+
+`ai-service` builds transcripts, a search index and quiz questions from lesson videos.
+It needs three things from the catalogue owner, and none of them is a database
+connection:
+
+1. **To hear when a lesson's content is new or gone** — a Kafka event.
+2. **To look up a lesson and its course** — two internal routes.
+3. **To ask whether a user may use AI on a course** — the two internal routes that
+   already exist (`/internal/courses/:id`, `/internal/enrollments/:userId/:courseId`).
+
+Not part of this: any AI logic, any new table, any call from `backend/` to
+`ai-service`. The backend stays the only writer of `Video`.
+
+### 25.2 Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | One topic, `video.lifecycle`, with two event types, keyed by `videoId` | replacing a file emits removed-then-ready for the same lesson; one key on one topic keeps them in order |
+| D2 | A nullable `Video.readyAt`, set on the transition into READY and cleared when the lesson is re-queued | the consumer needs a version for a lesson's content. The id and the S3 keys do not change on a replace, and `updatedAt` changes on a title edit |
+| D3 | Events are published **best-effort**, after the database write; a failure is logged, never thrown | the transcoder's callback must not fail because Kafka hiccuped. The consumer repairs a lost event with a reconcile sweep over §26.3 |
+| D4 | Titles and descriptions are **looked up**, not carried in events | they change without a transcode; one source of truth; the same seam order-service uses |
+| D5 | Lesson `position` comes from one helper, shared with Part V's curriculum | one definition of lesson order: READY lessons by `createdAt`, then `id` |
+| D6 | The three UI-config flags are **optional** booleans | the config versions already published stay valid; absent means off |
+
+### 25.3 Data flow
+
+```
+transcoder ── POST /video-upload/:id/processed (READY) ─▶ markVideoProcessed
+                                                          └─ was not READY → readyAt = now
+                                                             └─ publish video.ready ──▶ Kafka video.lifecycle
+instructor ── delete lesson / delete course ─▶ … ─▶ publish video.removed (DELETED)
+instructor ── replace file / retry ─▶ requeueVideo ─▶ readyAt = null
+                                                     └─ publish video.removed (REPLACED | RETRANSCODE)
+                                                     └─ publish video.uploaded (as today)
+
+ai-service ── GET /internal/lessons/:videoId ───────────▶ lesson + course
+           ── GET /internal/lessons?courseId=… ─────────▶ the course's lessons, with positions
+           ── GET /internal/lessons?status=READY ───────▶ every READY lesson (reconcile)
+```
+
+## 26. LLD
+
+### 26.1 Schema — one migration, `video_ready_at`
+
+```prisma
+model Video {
+  // …
+  readyAt DateTime? // when this content last became READY; the version ai-service ingests
+}
+```
+
+Additive. The same migration backfills existing lessons:
+
+```sql
+UPDATE "Video" SET "readyAt" = "updatedAt" WHERE "status" = 'READY' AND "readyAt" IS NULL;
+```
+
+### 26.2 Events
+
+Topic `KAFKA_TOPIC_VIDEO_LIFECYCLE` (default `video.lifecycle`), created by
+`ensureKafkaTopics` beside `video.uploaded`, with the same partition count. Key
+`videoId`. `tenantId` from `TENANT_ID` (default `learnsphere`), as
+`services/notification.service.ts` does. `eventId` is a random UUID. Additive-only.
+
+```ts
+interface VideoReadyEvent {
+  eventId: string; eventType: 'video.ready'; occurredAt: string; tenantId: string;
+  videoId: string; courseId: string | null;
+  readyAt: string;                 // ISO; Video.readyAt
+  hlsMasterPath: string;
+  duration: number | null;         // seconds
+}
+
+interface VideoRemovedEvent {
+  eventId: string; eventType: 'video.removed'; occurredAt: string; tenantId: string;
+  videoId: string; courseId: string | null;
+  reason: 'DELETED' | 'REPLACED' | 'RETRANSCODE';
+}
+```
+
+| Trigger | Function | Event |
+|---|---|---|
+| the transcoder reports READY and the lesson was not READY | `markVideoProcessed` (`services/video.service.ts`) | `video.ready` |
+| a lesson is deleted | `deleteVideoRecord` | `video.removed` · `DELETED` |
+| a course is deleted | `deleteCourse` (`services/course.service.ts`), which already loads the course's videos | `video.removed` · `DELETED`, one per lesson |
+| a file is replaced | `requeueVideo(video, file)` | `video.removed` · `REPLACED` |
+| a transcode is retried | `requeueVideo(video)` | `video.removed` · `RETRANSCODE` |
+
+- **Transition, not status.** For a READY report, `markVideoProcessed` runs a
+  conditional update — `where: { id, status: { not: 'READY' } }`, setting
+  `readyAt = now` with the other fields — and publishes only when it changed a row. A
+  second READY callback for the same content takes today's unconditional path and
+  publishes nothing.
+- **`requeueVideo` sets `readyAt: null`** with the fields it already resets.
+- **`publishVideoLifecycle` catches and logs.** `publishVideoUploaded` rethrows because
+  a lost `video.uploaded` strands an upload; a lost lifecycle event is repaired by the
+  consumer, and throwing here would turn a Kafka blip into a failed callback.
+- A lesson without a course is published with `courseId: null`; the consumer ignores it.
+
+### 26.3 Internal API
+
+Both behind `internalApiKeyAuth`, in `routes/internal.routes.ts`.
+
+**`GET /api/v1/internal/lessons/:videoId`** — 404 when unknown.
+
+```ts
+{ success: true,
+  lesson: {
+    videoId: string, courseId: string | null, title: string, description: string | null,
+    duration: number | null, status: VideoStatus, hlsMasterPath: string | null,
+    readyAt: string | null, createdAt: string,
+    position: number | null,          // 1-based over the course's READY lessons; null if not READY
+    course: { id, title, isPublished, instructorId } | null
+  } }
+```
+
+**`GET /api/v1/internal/lessons`**
+
+| Query | Result |
+|---|---|
+| `courseId=…` (optional `status=READY`) | every lesson of the course, in order, each with `position`; no paging — a course has tens of lessons |
+| no `courseId`, `status=READY`, `cursor`, `limit` (default 100, max 500) | every READY lesson, ordered by `createdAt, id`; `position` is null; `nextCursor` until exhausted |
+
+```ts
+{ success: true, lessons: Lesson[] /* as above, without `course` */, nextCursor: string | null }
+```
+
+Neither route returns `originalKey`, the uploader's id or anything about the user. Like
+the catalogue route, they report facts and leave the decision to the caller: a draft
+course's lessons are returned, with `isPublished: false`.
+
+### 26.4 UI configuration
+
+`config/ui/ui-config.schema.json` — `features` gains optional booleans `aiTutor`,
+`aiVoice` and `lessonCheck`; `ui-config.default.json` sets all three `false`. Then
+`npm run ui-config:sync`. These only hide the UI. The server-side switches live in
+`ai-service` (`AI_*_ENABLED`), because a display toggle is never security and these
+features cost money per call.
+
+### 26.5 Local infrastructure
+
+`docker-compose.yml`: the Postgres image `postgres:15` → `pgvector/pgvector:pg15`. Same
+major version and the same `postgres_data` volume, so no data moves. Order of work:
+`pg_dump`, then recreate **only** the `postgres` container
+(`docker compose up -d --no-deps postgres`), then check the backend and order-service
+start. LocalStack is not recreated — its S3 data is in memory.
+
+### 26.6 Files
+
+| File | Change |
+|---|---|
+| `prisma/schema.prisma` + migration | §26.1 |
+| `services/kafka.service.ts` | the topic in `ensureKafkaTopics`; `publishVideoLifecycle` |
+| `services/video.service.ts` | the READY transition and `readyAt`; publishes in `deleteVideoRecord` and `requeueVideo`; `getLessonForCatalogue`, `listLessonsForCatalogue`, `lessonPositions` |
+| `services/course.service.ts` | `deleteCourse` publishes one `video.removed` per lesson after its transaction |
+| `controllers/internal.controller.ts`, `routes/internal.routes.ts` | §26.3 |
+| `config/ui/*` | §26.4 |
+| `.env.sample` | `KAFKA_TOPIC_VIDEO_LIFECYCLE` |
+| `tests/` | one publish on the transition and none on a repeated READY; a publish failure does not fail the callback; delete, replace, retry and course delete each publish the right reason; the routes need the key, return the shapes above, 404 on an unknown id, and number positions over READY lessons only |
+
+## 27. Phases
+
+All of this is **Phase 0** of `../ai-service/SYSTEM_DESIGN.md` Part III. It changes no
+behaviour a user can see, and is verified by uploading, replacing and deleting a lesson
+and reading the events in Kafka UI.
+
+## 28. Open questions
+
+1. **An outbox for `video.lifecycle`?** Best-effort plus the consumer's reconcile is
+   enough for one consumer. A second consumer that cannot reconcile would be the
+   trigger to write these through an outbox table, as order-service does.
+2. **These routes move with the course domain.** At the service split they belong to
+   `course-service` unchanged; `ai-service` changes one base URL.

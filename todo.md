@@ -32,6 +32,7 @@ worth more than an optimistic tick.
 | `video-transcoder/` | **Working.** Phases 1, 2, 3a done: Kafka → probe → source-aware HLS ladder (up to 4K, never upscaled, portrait kept) + poster → S3 → callback; serves HLS from S3 |
 | `notification-service/` | Phase 1 **compiles** (two fixes); Phase 1b seeding done. Never run against Mongo/Kafka |
 | `order-service/` | **Phases 1–6 written + unit-tested (48/48); not yet built with Maven** — needs network + Docker |
+| `ai-service/` | **Designed 24 Nov 2026 — awaiting review; no code** |
 | Tests | `backend/` has a Jest suite. **No tests anywhere else** |
 | Observability | No metrics backend, no tracing |
 | Deployment | `deploy/` manifests do not describe this system |
@@ -83,7 +84,14 @@ The revenue path. Design: `order-service/SYSTEM_DESIGN.md` Part III.
   - [x] Frontend: client factory, `orders.service.ts`, Buy flow, honest polling, purchases page
   - [ ] **Observability for this service (`SYSTEM_DESIGN.md` §12.6) — not built.**
         Still required **before** the first real payment
-  - [ ] Test-mode Razorpay run in a browser (needs keys + network)
+  - [x] Test-mode Razorpay run in a browser (2026-11-03, ngrok for the webhook): with
+        signed webhooks the order is `PAID` within a second; with every webhook rejected,
+        the sweeper recovered the order from Razorpay ~10 min after checkout. A full refund
+        from the admin panel revoked the enrolment (`refund.processed` arrived signed), and
+        buying the same course again re-granted it
+  - [ ] Buy panel on the slow path: polling gives up after ~6 min, before the sweeper
+        can settle the order, and once showed a stuck "Buy now" spinner instead of the
+        "still waiting" message
   - **Verify:** a test-mode card buys a course end to end in the browser; kill the
     webhook deliberately and watch the sweeper recover the order
 - [x] **Phase 5 — Stripe.** The seam held: only `provider/stripe/` and config changed
@@ -230,6 +238,53 @@ Replaced the generated look (glass, gradient text, lime-on-black, fabricated sta
 - [~] **In-app notification inbox** — `IN_APP` channel + `/notifications/inbox` (notification-service), bell popover (frontend)
 - [ ] **Push (FCM)** — waiting on a Firebase project: web config in `frontend/.env.local`, service-account JSON + `PUSH_ENABLED=true` in `notification-service/.env`
 
+## Public course pages, free previews, instructor profiles
+
+Design: `backend/SYSTEM_DESIGN.md` Part V, `frontend/SYSTEM_DESIGN.md` Part IX.
+**Designed 12 Nov 2026 — awaiting review; no code.**
+
+- [ ] **Phase 0** — instructor email out of every course response (a PII leak today)
+- [ ] **Phase 1** — public course page; every lesson's thumbnail via an id-free route (the reported bug)
+- [ ] **Phase 2** — unique usernames, public `/instructors/[username]`, Studio profile form
+- [ ] **Phase 3** — up to 2 free preview lessons per paid course, playable when logged in
+
+## AI tutor (`ai-service`)
+
+Design: `ai-service/SYSTEM_DESIGN.md` (what is built, how the AI works, agent control),
+`backend/SYSTEM_DESIGN.md` Part VI, `frontend/SYSTEM_DESIGN.md` Part X. Diagram:
+`docs/diagrams/10-ai-tutor.eraser`.
+**Designed 24 Nov 2026 — awaiting review; no code.**
+
+- [ ] **Phase 0 — groundwork** (backend and infra, no AI code)
+  - [ ] `Video.readyAt`; `video.lifecycle` events (`video.ready`, `video.removed`)
+  - [ ] `GET /internal/lessons/:videoId` and `GET /internal/lessons`
+  - [ ] Postgres image → `pgvector/pgvector:pg15`, after a `pg_dump`; LocalStack untouched
+  - [ ] UI-config flags `aiTutor`, `aiVoice`, `lessonCheck`
+- [ ] **Phase 1 — captions and transcript** (needs no AI account)
+  - [ ] Service skeleton, Kafka consumer, job runner, reconcile
+  - [ ] Audio from the processed bucket, local transcription, chunks and embeddings
+  - [ ] Captions in the player; Transcript tab; Studio lesson status
+  - [ ] `/admin/ai` Overview, lessons only
+- [ ] **Phase 2a — tutor by typing, and summaries**
+  - [ ] *Prove first:* LiveKit Inference streams from a plain process outside a room
+  - [ ] Agent config seeded from git; frames; turn runner; retrieval; citations; traces
+  - [ ] Tutor tab; summary in the Transcript tab; quotas; course switches
+  - [ ] Eval cases; retrieval runner in CI; one answer run to pick the default model
+- [ ] **Phase 2b — the AI console**
+  - [ ] Agent builder: canvas, node panel, LLM and Context tabs, Pipelines, Chat test
+  - [ ] Draft, validate, publish, roll back; Traces with the context inspector
+- [ ] **Phase 3 — tutor by voice**
+  - [ ] LiveKit agent built from nodes; sessions; mic; live transcript in the thread
+  - [ ] Paths and hand-offs live; `wrap_up`; adding nodes; Test Agent
+- [ ] **Phase 4 — lesson check**
+  - [ ] Question bank with the second-pass check; engine; evidence-based grading
+  - [ ] Text and voice check at lesson end; `lesson_check` node; Studio question editor
+- [ ] **Phase 5 — before real users**
+  - [ ] Evals tab; sampled judge; usage and cost view; retention jobs; metrics and alerts
+
+Needs from you: answers to `ai-service/SYSTEM_DESIGN.md` §19, and the LiveKit Cloud URL,
+key and secret when Phase 2a starts.
+
 ## P5 — Operability
 
 Nothing here is optional before real users; it is only cheap to defer while
@@ -304,8 +359,16 @@ From `DATABASE_DESIGN.md` §9 and §11.
 
 Carts and multi-item orders · coupons · subscriptions · instructor payouts ·
 tax/GST · multi-currency · invoice PDFs · DRM · per-title encoding · thumbnails
-and sprites · subtitles · live streaming · GraphQL · service mesh · a repository
+and sprites · live streaming · GraphQL · service mesh · a repository
 layer in `backend/` · i18n · PWA · SSR of authenticated pages.
+
+Subtitles left this list on 24 Nov 2026: captions are designed, made by `ai-service`
+from the HLS output rather than by the transcoder.
+
+AI tutor, deferred in `ai-service/SYSTEM_DESIGN.md` Part III: revision flashcards and
+reminders · instructor insights · pre-purchase advisor · graded or multiplayer quizzes ·
+Hindi/Hinglish · AI on free previews · a dedicated vector database · a reranker · memory
+of a student across threads.
 
 Each has a trigger written down in the design doc that rejected it. Reopen on
 the trigger, not on taste.

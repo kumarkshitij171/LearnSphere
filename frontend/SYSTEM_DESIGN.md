@@ -1821,3 +1821,349 @@ file is picked, shows upload progress, and offers "Use automatic" to remove a cu
 4. **Landing voice:** students first, with one section for instructors (`#teach`).
 5. **Phase cadence:** the user asked for all phases to be built without stopping, then verified
    together (§33).
+
+---
+
+# Part IX — Public course page, free previews, instructor profile
+
+Status: **design for review — no code written.** The contract, decisions and phases
+are in `../backend/SYSTEM_DESIGN.md` Part V; this part is the screens. Each phase
+lands backend and frontend together, numbered as there.
+
+## 34. Screens
+
+### 34.1 `/courses/[id]` by viewer
+
+| Viewer | Shell | Lesson list | Player area | Buy panel |
+|---|---|---|---|---|
+| logged out | public header: brand, Log in, Sign up | every lesson with thumbnail, title, length; previews badged "Free preview · Log in to watch" | locked hero | "Log in to buy" → `/login?next=/courses/[id]` |
+| logged in, not bought | `AppShell` | locked rows, plus preview rows that play | plays a chosen preview under a strip: "Free preview — buy to unlock all N lessons" | Buy now, unchanged |
+| owner, admin, enrolled | `AppShell` | unchanged | unchanged | — |
+
+The lesson list replaces today's text-only "What you'll watch". It fixes the reported
+missing thumbnails by reading `curriculum[].thumbnailUrl`, which carries no lesson id.
+
+### 34.2 `/instructors/[username]`
+
+- Header: initials avatar (no upload yet), name, `@username`, bio, "Teaching since
+  {month year}", course and student counts.
+- Grid: their published courses as `CourseCard`.
+- On their own profile: "Edit profile" (the Studio form) and "Open Studio".
+- A **server component** fetching without cookies — the data is public — so the page
+  has a real `<title>` and description when shared. The shell is chosen client-side.
+
+### 34.3 Links
+
+- The instructor's name on the course page links to the profile.
+- On `CourseCard` it links too, as a sibling of the card's own link rather than inside
+  it — no nested anchors.
+
+### 34.4 Studio
+
+- **Edit profile** (Studio header → dialog): username with a live availability check
+  and the resulting URL shown; bio with a 500-character counter. Saves through
+  `PATCH /users/me/profile`.
+- **Edit lesson** dialog: a "Free preview" switch on paid courses, disabled with
+  "2 of 2 previews used" at the cap. Lesson rows show a "Preview" badge.
+
+## 35. LLD
+
+| File | Change |
+|---|---|
+| `hooks/useOptionalUser.ts` (new) | the current user or null; never redirects. On session expiry it drops to null instead of sending the viewer to `/login` as `useRequireAuth` does |
+| `components/public-header.tsx` (new) | the landing page's header, extracted so public pages share it |
+| `components/viewer-shell.tsx` (new) | `AppShell` with a user, else the public header |
+| `app/courses/[id]/page.tsx` | `useRequireAuth` → `useOptionalUser`; `ViewerShell`; preview playback |
+| `components/course/curriculum-list.tsx` (new) | the locked/preview lesson list |
+| `components/lesson-thumbnail.tsx` | accepts a ready `src` (the id-free URL); title-card fallback kept |
+| `components/buy-course.tsx` | logged out → "Log in to buy" with `next` |
+| `app/login`, `app/signup`, `app/verify` | honour `?next=` only when it is a same-origin path — `/` followed by a non-`/` — else `/dashboard` |
+| `app/instructors/[username]/page.tsx` (new) | §34.2 |
+| `components/studio/profile-dialog.tsx` (new) | §34.4 |
+| `components/studio/edit-lesson-dialog.tsx`, `lesson-row.tsx` | the preview switch and badge |
+| `components/course-card.tsx` | instructor link |
+| `lib/api` | `endpoints.instructors.profile`, `endpoints.users.profile`, `endpoints.users.usernameAvailable`; `profile.service.ts`; `curriculum` gains `position`, `isPreview`, `thumbnailUrl`, `videoId?`; `instructor` loses `email`, gains `username` |
+
+Progress on a preview is kept like any other lesson's (`lib/progress.ts`, local).
+
+---
+
+# Part X — AI tutor: captions, transcript, tutor, voice, lesson check
+
+Status: **design for review — no code written (24 Nov 2026).** The contract, decisions
+and phases are in `../ai-service/SYSTEM_DESIGN.md`; this part is the screens and the
+frontend files. Each phase lands with its ai-service phase, numbered as there.
+
+## 36. Screens
+
+### 36.1 The lesson page, `/courses/[id]`
+
+Only for viewers with full access (enrolled, the instructor, an admin). Everyone else
+keeps the buy panel and sees none of this.
+
+The right rail is `ProgressCard` then `LessonPlaylist` today. It becomes `ProgressCard`
+then one card with three tabs:
+
+| Tab | Phase | Content |
+|---|---|---|
+| **Lessons** | — | today's `LessonPlaylist`; from Phase 4 a score badge on lessons whose check was taken, and "Quick check" on the active row |
+| **Tutor** | 2 | the thread and the composer; the mic from Phase 3 |
+| **Transcript** | 1 | the transcript; from Phase 2 the summary above it |
+
+The chosen tab is remembered on the device. In theater mode the rail already sits
+below the player; nothing else changes.
+
+### 36.2 Captions (Phase 1)
+
+The player's existing captions button appears once the lesson has a transcript. On/off
+is remembered on the device. While a lesson is still being transcribed there is no
+button, as today.
+
+### 36.3 Transcript tab (Phase 1; summary in Phase 2)
+
+- **Summary**: two to four sentences and the key points, each a time link.
+- **Transcript**: one row per segment, time then text. The row being spoken is
+  highlighted and kept in view, unless the student has scrolled away; then a "Jump to
+  now" pill appears. Clicking a row seeks and plays.
+- **Filter box**: narrows the rows as the student types (in the browser).
+
+| State | Shows |
+|---|---|
+| processing | "Transcribing this lesson. This usually takes a few minutes." |
+| no speech | "No speech was found in this lesson." |
+| failed | "The transcript is unavailable." Instructors see the reason in Studio |
+
+### 36.4 Tutor tab (Phase 2)
+
+- **Empty state**: three starter chips that insert a question about the current moment
+  ("Explain this part", "Summarise the last two minutes", "Give me an example").
+- **Thread**: the student's messages; answers rendered as markdown; under each answer,
+  time chips ("Lesson 3 · 04:12") that seek the video, or switch lesson and seek. An
+  answer from general knowledge carries the "Outside this course" label. Thumbs up and
+  down. An answer cut short says so and offers Retry.
+- **Composer**: Enter sends, Shift+Enter adds a line, 2 000 characters. Sends the
+  current lesson and playback time with the question. Shows what is left today once it
+  drops below ten.
+- **When the conversation switches node** (the stream's `node` event), the thread shows
+  a thin divider naming the new mode. An `action: open_lesson_check` event opens the
+  check dialog (Phase 4).
+- **Header**: "New chat", and one line of notice: "Questions are sent to our AI
+  provider to answer them. Do not share personal details."
+
+| State | Shows |
+|---|---|
+| tutor off for the course, or the flag off | no Tutor tab |
+| this lesson has no transcript yet | composer disabled: "The tutor can help once this lesson's transcript is ready." |
+| daily limit reached | composer disabled, with the reset time |
+| request failed | the error inline, with Retry; the typed text is kept |
+
+### 36.5 Voice (Phase 3)
+
+- A mic button in the composer. The first use asks the browser for the microphone.
+- On start the video pauses and the composer becomes a **voice bar**: state
+  (Connecting, Listening, Thinking, Speaking), a level meter, Mute, End, and the time
+  left, counting down.
+- Both sides appear in the thread as they are spoken, with time chips under spoken
+  answers. Typing during a voice session still works.
+- On End the bar turns back into the composer and the thread stays.
+
+| State | Shows |
+|---|---|
+| microphone refused | how to allow it; typing still works |
+| connection lost | "Voice disconnected" and Reconnect |
+| voice allowance used up | mic disabled, with the reset time |
+
+### 36.6 Lesson check (Phase 4)
+
+- **When a lesson ends**, the place where "Up next" appears shows "Quick check · 4
+  questions · about 2 minutes" with **Start**, **Talk it through** (voice) and
+  **Skip**. Skip brings back today's Up-next countdown. It is also reachable from the
+  active row in the Lessons tab, without finishing the video.
+- **The check runs in a dialog**: "2 of 4"; multiple choice as four buttons, short
+  answer as a text box. After Submit: Correct, Partly or Not quite, a line of feedback,
+  the explanation, and "Rewatch 04:12", which closes the dialog and seeks.
+- **Result**: the score, each question reviewed, rewatch links for the misses, then
+  "Next lesson".
+- **By voice**: the same dialog; the card shows the question the agent is reading and
+  the answers are spoken.
+- Closing the dialog keeps the attempt; it resumes within the hour.
+- Not offered when the check is off for the course or the lesson has no questions.
+
+### 36.7 Studio
+
+- **Lesson rows** gain an AI status chip: Transcribing, Captions ready, No speech,
+  Failed (with the reason).
+- **Lesson menu → AI content**: the summary and key points, editable (Phase 2); the
+  question list with edit, disable and add, and a "Needs review" badge on questions
+  kept from before a file was replaced (Phase 4); Regenerate, which replaces AI-written
+  content and keeps the instructor's.
+- **Course menu → AI settings**: two switches, Tutor and Lesson check.
+
+### 36.8 Feature flags
+
+`features.aiTutor`, `features.aiVoice` and `features.lessonCheck` in the UI config
+(absent means off) hide the Tutor tab, the mic and the check. Captions and the
+transcript have no flag: they show when a transcript exists. A hidden button is not a
+control; `ai-service` enforces its own switches.
+
+### 36.9 The AI console, `/admin/ai`
+
+ADMIN only, reached from the admin console as `/admin/ui-config` is. The contract is
+`../ai-service/SYSTEM_DESIGN.md` Part V. Four sections.
+
+**Overview — is everything going well?**
+
+| Group | Numbers | Phase |
+|---|---|---|
+| Lessons | ready, processing, failed, oldest waiting; Reprocess on a failed one | 1 |
+| Tutor | turns today, error rate, time to first text, answers with no citation, weak citations, thumbs down | 2b |
+| Voice | sessions, minutes used, reply time, dropped sessions | 3 |
+| Checks | attempts, average score, questions discarded by the checker | 4 |
+| Spend | this month's estimate against the budget | 5 |
+
+Each number is green, amber or red against the config's `health` thresholds. "Needs
+attention" lists what is amber or red, each with a link into Traces already filtered.
+The three server switches are shown read-only.
+
+**Agent — the builder**, modelled on the builder you showed.
+
+- **Top bar:** Back; the config's version, with a lock when it is the published one;
+  tabs **Agent · LLM · Transcriber · Voice · Context · Pipelines**; then **Chat**,
+  **Test Agent** and **Publish**.
+- **Agent tab, the canvas:** a dotted grid with pan, zoom, undo and redo. **Start** at
+  the top with one path per entrance, **End** at the bottom, and a card per node: its
+  icon, name, a play button (Chat test starting on that node) and the first lines of
+  its system prompt. Paths are dashed lines carrying their label; a system path carries
+  a small lock. A palette on the left adds an **LLM node** or a **Lesson check node**.
+- **Clicking a node opens a side panel** with four tabs:
+
+| Tab | Fields |
+|---|---|
+| **General** | Node name, Description, System prompt (the available variables are listed and insert on click), and the optional "When typing" and "When speaking" notes |
+| **Paths** | each outgoing path: label, when to take it, target node, on or off; Add path. System paths are listed read-only |
+| **Config** | model (the default, or an override), output cap for typing and for voice, tools (checkboxes from the fixed list), search before answering on or off |
+| **Rules** | the fixed frame, read-only, so the admin sees the rules the prompt sits inside; Answer scope: course first, or course only |
+
+  Buttons: Delete (refused while an entrance or a path points at the node), Cancel,
+  Save changes. Save writes to the draft.
+- **LLM tab:** default model, fallback model, and which nodes override it.
+- **Transcriber tab:** speech-to-text model and language. **Voice tab:**
+  text-to-speech model and voice, with a Play sample button.
+- **Context tab:** three cards. Retrieval: passages per answer, minimum similarity,
+  per-lesson cap. Context: history length, lesson size cap, window around the playback
+  position. Switching: the table of ai-service §22.2, each row with how often it
+  happened in the last 7 days.
+- **Pipelines tab:** the worker nodes in their fixed order (summary writer, question
+  writer, question checker; grader; judge), with the same side panel minus Paths.
+- **Chat** opens a test drawer: choose a course, a lesson and a time, then type as a
+  student. Answers stream with their time chips, and under each is its trace summary:
+  node, passages used, tool calls, flags, timings, tokens. It runs on the draft.
+- **Test Agent** starts a voice test on the draft, with the live transcript beside the
+  canvas and the **active node lit** as the conversation moves.
+- **Publish** shows the diff against the live version (nodes, paths and settings that
+  changed), asks for a note, then publishes. **History** lists versions with who and
+  when; any can be viewed or rolled back to.
+- A validation problem is shown on the node or field it belongs to, and Publish stays
+  disabled while any remain.
+
+**Traces — why did it say that?**
+
+- **Table:** time, kind, node, course and lesson, first text, total time, flags,
+  feedback, with a filter for each.
+- **Detail:** a context line ("Lesson 3 at 04:12 · typed · turn 7 · config v12 · lesson
+  changed"); a timeline of the steps and their times; the **context inspector** (each
+  block and its size, the passages with their scores, expandable to the assembled
+  prompt); the question and the answer with the citations kept and dropped; tool calls;
+  hand-offs; feedback. "Open in Chat" replays the same input against the draft.
+
+**Evals** (Phase 5) — run the eval set on the live config or the draft, see each
+metric with its change from the baseline, and browse past runs.
+
+## 37. LLD
+
+### 37.1 The player
+
+```ts
+export interface VideoPlayerHandle {
+  seekTo: (seconds: number, opts?: { play?: boolean }) => void;
+  getCurrentTime: () => number;
+  pause: () => void;
+}
+
+// added to VideoPlayerProps
+captionsUrl?: string | null;              // blob: URL of WebVTT → <track kind="captions">
+endSlot?: React.ReactNode;                // shown when the video has ended, instead of UpNext
+onTimeUpdate?: (seconds: number) => void; // at most 4 a second, for the transcript highlight
+```
+
+- `forwardRef` and `useImperativeHandle` over the existing `media.seek`
+  (`use-media.ts`). Nothing else about the player's state leaves it.
+- The existing captions effect listens for `addtrack`; it also re-runs when
+  `captionsUrl` changes. The `<track>` is a child of `<video>` in both the hls.js and
+  the native-HLS branch. Checked on Safari in Phase 1.
+- Captions arrive as JSON and become a WebVTT `Blob` in the browser, so the `<track>`
+  is same-origin and needs no `crossOrigin` on the video element.
+
+### 37.2 The lesson page
+
+- A `playerRef`; time links call `seekTo`.
+- `select(lesson, { at })`: a time link into another lesson switches lesson and starts
+  at that time. The one-shot start time wins over the saved resume position.
+- `autoAdvance={!checkOffered}` and `endSlot` for the lesson check.
+- The question's position is `playerRef.getCurrentTime()` when it is sent.
+
+### 37.3 Files
+
+| File | Change |
+|---|---|
+| `config/env.ts` | `NEXT_PUBLIC_AI_API_URL` → `env.aiApiBaseUrl` (dev default `http://localhost:8087`) |
+| `lib/api/client.ts` | `aiClient`; `fetchWithSession(url, init)`: `fetch` with credentials that, on a 401, awaits the same single-flight `refreshSession()` and retries once |
+| `lib/api/endpoints.ts`, `lib/api/ai.service.ts` (new), `lib/api/index.ts` | the `ai` group and typed wrappers; `streamTutorReply` reads the SSE stream on `fetchWithSession` |
+| `lib/captions.ts` (new) | segments → WebVTT text |
+| `hooks/useLessonTranscript.ts` (new) | fetch; re-check every 15 s while processing; build and revoke the blob URL |
+| `hooks/useTutorThread.ts` (new) | thread state, streaming, abort |
+| `hooks/useVoiceSession.ts` (new) | the LiveKit room: join, transcripts, `ai.citations`, `ai.quiz`, leave |
+| `hooks/useLessonCheck.ts` (new) | attempt state over the quiz endpoints |
+| `components/course/lesson-rail.tsx` (new) | the three tabs |
+| `components/transcript/` (new) | `transcript-panel`, `summary-block` |
+| `components/tutor/` (new) | `tutor-panel`, `message-list`, `message-bubble`, `time-chip`, `composer`, `voice-bar` |
+| `components/lesson-check/` (new) | `check-prompt` (the `endSlot`), `check-dialog`, `question-card`, `check-result` |
+| `components/studio/` | `ai-status-chip`, `ai-content-dialog`, `ai-settings-dialog` (new); `lesson-row` gains the chip and the menu item |
+| `components/player/video-player.tsx` | §37.1 |
+| `components/course/lesson-playlist.tsx` | score badge; "Quick check" on the active row |
+| `app/courses/[id]/page.tsx`, `app/courses/[id]/manage/page.tsx` | §37.2; Studio statuses and dialogs |
+| `lib/ui-config/types.ts` | the three optional flags |
+| `next.config.mjs` | `Permissions-Policy`: `microphone=()` → `microphone=(self)` (Phase 3) |
+| `app/admin/ai/page.tsx` (new) | the AI console; `useRequireRole('ADMIN')` |
+| `components/ai-admin/` (new) | `overview`; `agent-builder` (`canvas`, `node-card`, `path-edge`, `palette`, `node-panel` with its four tabs); `settings-tabs` (LLM, Transcriber, Voice, Context); `pipelines`; `chat-test`; `voice-test`; `publish-dialog`; `version-history`; `traces-table`; `trace-detail`; `context-inspector`; `evals` |
+| `lib/ai-admin/graph.ts` (new) | the agent-config document to canvas nodes and edges, and back; the same checks as ai-service §26.3, for instant feedback |
+| `lib/api/aiAdmin.service.ts` (new), `lib/api/endpoints.ts` | the `aiAdmin` group |
+| `components/ui-config/` | its diff view, version history and review sheet become shared components, used by both editors instead of copied |
+
+### 37.4 Rules
+
+- **Time chips come only from the `citations` event.** The frontend never turns text
+  the model wrote into a link.
+- **Model output is rendered as markdown without raw HTML**, with images off and links
+  opening in a new tab (`rel="noopener noreferrer"`).
+- **One refresh path.** Streaming uses `fetchWithSession`, which shares the axios
+  clients' refresh; it does not add a second one.
+- **No polling for chat.** The only poll is the transcript status, and it stops at a
+  final state.
+- Player shortcuts already ignore typing targets (`shortcuts.ts`), so the composer is
+  safe from them.
+- Device-local keys: `learnsphere.rail.tab`, `learnsphere.player.captions`.
+- **The builder edits a draft.** Nothing a student sees changes until Publish, and the
+  server validates every draft; the browser's check is a convenience.
+- **Chat and Test Agent in the console never touch a student's thread.**
+
+### 37.5 Dependencies
+
+| Package | Phase | For |
+|---|---|---|
+| `react-markdown`, `remark-gfm` | 2a | answers contain lists and code |
+| `@xyflow/react` (React Flow) | 2b | the builder's canvas: pan, zoom, draggable nodes, labelled edges |
+| `livekit-client`, `@livekit/components-react` | 3 | the voice room, audio playback, agent state |
+
+Versions are pinned when each phase starts. This is the first streaming code, the first
+canvas editor and the first WebRTC code in the app.

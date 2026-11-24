@@ -33,6 +33,11 @@ Not a live-streaming platform, not a social network, not a general CMS. No
 real-time collaboration. Those would change the design materially, so they are
 named here to keep them out.
 
+The AI tutor's voice sessions (`ai-service`, designed 24 Nov 2026) do not change
+this: they are one student talking to an agent through LiveKit Cloud, not users
+streaming to or collaborating with each other, and they put no media server in
+this system.
+
 ---
 
 ## 2. Service map
@@ -44,11 +49,16 @@ named here to keep them out.
 | `video-transcoder/` | Node + TypeScript (ESM, tsx), FFmpeg | 7000 | Transcode `video.uploaded` → HLS; serve HLS from S3 | **Working** |
 | `order-service/` | Spring Boot / Java | 8086 | `Order`, `Payment`, `Refund` | **Scaffold only** |
 | `notification-service/` | Spring Boot 4.0.3 / Java 21 | 8085 | Every outbound message to a human | **Phase 1 written, build unverified** |
+| `ai-service/` | Python 3.12 / FastAPI, LiveKit Agents | 8087 | Lesson transcripts, the course search index, summaries and quiz questions; tutor conversations and lesson checks; the agent graph and its prompts | **Designed 24 Nov 2026 — no code** |
 
 Two services are Node, two are Spring, one is Next.js. That is a deliberate
 polyglot split rather than an accident: the IO-bound, S3-and-FFmpeg-shaped work
 is Node, and the transactional, money-and-delivery-shaped work is Spring, where
-`@Transactional`, Flyway and Spring Data earn their keep.
+`@Transactional`, Flyway and Spring Data earn their keep. `ai-service` adds
+Python for the same kind of reason: the speech, embedding and voice-agent
+libraries it is built on (faster-whisper, fastembed, LiveKit Agents) live there.
+Its design is `ai-service/SYSTEM_DESIGN.md`; it reaches the catalogue only
+through the internal API and a Kafka topic, never the `public` schema.
 
 ### 2.1 The boundaries that matter
 
@@ -204,6 +214,11 @@ assumes. Diagram: `docs/diagrams/08-service-split.eraser`.
 | **OpenTelemetry** | One trace id across frontend → service → Kafka → consumer. Today a purchase crossing four processes cannot be followed | P5 |
 | **BullMQ** | A dependency imported nowhere, kept deliberately. Only earns its place if a Node service needs delayed or scheduled jobs that Kafka models badly | unscheduled |
 | **Kubernetes (EKS) + Jenkins** | `deploy/` holds a Jenkinsfile and manifests that do not yet match reality (§8) | P5 |
+| **Python + FastAPI** | `ai-service`: an API, an ingestion worker and a voice agent from one codebase | ai-service Phase 1 |
+| **pgvector** | The `vector` type for course search, in schema `ai`. An add-on to the existing Postgres, not another database | ai-service Phase 0 |
+| **faster-whisper, fastembed** | Lesson speech-to-text and embeddings, run locally with no account | ai-service Phase 1 |
+| **LiveKit Cloud + LiveKit Agents** | Voice sessions with the tutor, and its Inference gateway for the LLM, live speech-to-text and voices | ai-service Phase 2a (LLM), Phase 3 (voice) |
+| **React Flow** | The canvas of the admin agent builder | ai-service Phase 2b |
 
 ### 5.3 Deliberately rejected
 
@@ -215,6 +230,8 @@ assumes. Diagram: `docs/diagrams/08-service-split.eraser`.
 | A repository layer in `backend/` | Prisma's generated client already is the typed data-access layer; hand-wrapping it loses `select`/`include` narrowing. Enforce the seam with lint instead — `backend/SYSTEM_DESIGN.md` §6 |
 | A read-model of the catalogue inside `order-service` | Adds a `course.updated` consumer and a staleness bug class to avoid one HTTP call on a path already talking to a payment gateway over the internet |
 | Saga with compensation on enrolment failure | There is nothing to compensate. `order.paid` is durable; if the consumer is down the event waits. Enrolment is retry-until-success, not rollback-the-payment |
+| A dedicated vector database for the AI tutor | Every search is inside one course, a few thousand rows at most. pgvector in the existing Postgres keeps a lesson's text and its vectors in one transaction, so a deleted lesson cannot leave vectors behind — `ai-service/SYSTEM_DESIGN.md` §20 |
+| A graph framework (LangGraph) to run the tutor's nodes | LiveKit Agents already has an agent per node and hand-off between them — `ai-service/SYSTEM_DESIGN.md` §25 |
 
 ---
 
@@ -335,6 +352,9 @@ Other services **verify** the same token with the shared secret and must never
 **issue** one. That is enforced by convention rather than by the algorithm,
 which is the honest weakness of HS256 here; **RS256 + JWKS is the recorded
 migration**, triggered when a third service needs to verify tokens.
+`order-service` and `notification-service` verify today and `ai-service` is
+designed to, so that trigger has been reached; the migration is still
+unscheduled.
 
 Service-to-service traffic uses API keys, not user tokens:
 `X-Internal-Api-Key` for `/api/v1/internal/*`, `X-Transcoder-Api-Key` for the

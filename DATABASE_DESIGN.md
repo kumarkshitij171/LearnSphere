@@ -38,10 +38,11 @@ reports only through the backend callback (§3.2).
 |---|---|---|---|
 | Postgres schema `public` | `backend/` | `backend/` **only** (see §3.2) | `GET /api/v1/internal/*` |
 | Postgres schema `orders` | `order-service` | `order-service` only | `GET /api/v1/orders/*`, `order.*` events |
+| Postgres schema `ai` (designed) | `ai-service` | `ai-service` only | `GET /api/v1/ai/*` |
 | MongoDB `notifications` db | `notification-service` | `notification-service` only | `GET /api/v1/notifications/*` |
 | Redis | shared, namespaced by prefix | each service, own prefix (§6) | never — ephemeral by definition |
 | S3 `raw-videos` | `backend` writes (presigned PUT by the browser), `video-transcoder` reads | — | presigned URLs |
-| S3 `processed-videos` | `video-transcoder` writes | — | HLS GET (CDN, target) |
+| S3 `processed-videos` | `video-transcoder` writes; `ai-service` reads the lowest rendition's audio for transcription (designed) | — | HLS GET (CDN, target) |
 
 **Three stores, three owners, chosen for shape rather than fashion:**
 
@@ -66,6 +67,9 @@ on host port **5434** (container 5432).
   │                             Video, VideoTranscodeJob        (Prisma)
   ├── orders    order-service/  orders, payments, refunds,
   │                             order_events, webhook_events, outbox   (Flyway)
+  ├── ai        ai-service/     lesson text and its search index, conversations,
+  │                             lesson checks, agent config, traces — designed,
+  │                             not built (§3.6)                       (Alembic)
   └── course    course-service/ Course, Enrollment, Video — after the split (P2)
 ```
 
@@ -118,6 +122,8 @@ timestamps.
   at the cost of not being queryable. Acceptable because nothing queries it.
 - `password` is bcrypt with a `BCRYPT_PEPPER`. Never selected into a response —
   controllers strip `{ password, extended, ...safeUser }`.
+- **Planned** (`backend/SYSTEM_DESIGN.md` Part V): `username String? @unique` (lowercase,
+  instructors only, the public profile handle) and `bio String?` (≤ 500, plain text).
 
 **`Course`** — `id`, `title`, `description`, `price Float`, `currency` (default
 `INR`), `thumbnail?`, `isPublished`, `instructorId → User`, timestamps.
@@ -153,6 +159,8 @@ there because the only query is the admin queue filtered by `PENDING`.
 `status VideoStatus`, `hlsMasterPath?`, `resolutions Json?`, `metadata Json?`,
 timestamps.
 
+- **Planned** (`backend/SYSTEM_DESIGN.md` Part V): `isPreview Boolean @default(false)`,
+  at most 2 per paid course, enforced under a lock on the `Course` row.
 - `originalKey` and `hlsMasterPath` are **S3 keys, not URLs** — no bucket, no
   host. That is what lets a CDN be put in front later without rewriting rows
   (§7.3 of `ARCHITECTURE.md`).
@@ -227,6 +235,36 @@ moment.** An instructor editing the price next week must not rewrite the history
 of a completed sale, and a receipt must not break because a course row was
 deleted. It also removes the catalogue from the receipt path entirely.
 
+### 3.6 `ai` — the AI tutor's schema (designed, not built)
+
+Owned by `ai-service`, Alembic-managed, never touched by Prisma or Flyway. Column
+lists are in `ai-service/SYSTEM_DESIGN.md` §14, §26.4 and §28.
+
+| Group | Tables |
+|---|---|
+| Lesson text | `lesson_assets`, `transcript_segments`, `lesson_chunks` |
+| Generated content | `lesson_summaries`, `quiz_questions`, `course_settings` |
+| Students | `conversations`, `messages`, `voice_sessions`, `quiz_attempts`, `quiz_answers` |
+| Usage | `usage_daily`, `usage_events` |
+| Control | `agent_config_versions`, `agent_config_state`, `agent_config_draft`, `turn_traces` |
+
+- **pgvector is an add-on to this Postgres, not another database.** The image
+  becomes `pgvector/pgvector:pg15` — the same major version on the same data
+  volume — and the extension is created inside the schema
+  (`CREATE EXTENSION vector WITH SCHEMA ai`), so nothing appears in `public`.
+- **No vector index.** Every search is inside one course. Postgres finds the
+  course's rows by `(tenant_id, course_id)` and computes exact distances for a few
+  thousand of them. An approximate index earns its place past ~50 000 chunks in
+  one course.
+- **The embedding dimension is part of the schema** (`vector(384)`). Changing the
+  embedding model is a migration plus a re-embed of every lesson.
+- **It copies nothing it does not own.** Titles, lesson order and enrolment are
+  read from the catalogue owner when needed. `course_id` and `video_id` are plain
+  ids with no foreign key across schemas.
+- **Derived data is disposable; the rest is not.** Transcripts, chunks, summaries
+  and AI-written questions can be rebuilt from the video. Conversations, attempts,
+  instructor edits and the agent config cannot, and are what a backup must cover.
+
 ---
 
 ## 4. MongoDB
@@ -284,6 +322,7 @@ Shared instance, namespaced by prefix, password `local` locally.
 | `notif:idem:{tenantId}:{notificationId}:{channel}:{attempt}` | `notification-service` | 24h | `SETNX` claim. Including the attempt means a *redelivery* is suppressed while a genuine *retry* still goes through |
 | rate limit | `order-service`, `notification-service` | window | per-user order creation; per-`(tenant, channel)` send windows |
 | sweeper leader election | `order-service` | short | so N replicas run one reconciliation sweep |
+| `ai:burst:{tenantId}:{userId}` | `ai-service` (designed) | 1 minute | burst limit on tutor messages. Fails open; the daily quotas that bound spend are in Postgres |
 
 **Idempotency fails open.** If Redis is unavailable the notification send
 proceeds: a duplicate email is a better outcome than a missing one. This is safe
@@ -317,6 +356,7 @@ deployment decision, and it is about to change (CloudFront, P1).
 |---|---|---|
 | Postgres `public` | `prisma migrate` since 28 Oct 2026 (baseline `0_init`) | Migration history in git, `migrate deploy` in CI/production. The pre-baseline 2024 migration is kept in `prisma/migrations-archive/` for reference only |
 | Postgres `orders` | Flyway (planned) | Correct from the start |
+| Postgres `ai` | Alembic (designed) | One baseline migration creates the schema and the `vector` extension inside it |
 | MongoDB | none | Schemaless by choice; `templates.version` carries content versioning |
 
 ### 8.2 Target
@@ -357,6 +397,12 @@ add-only; removing one breaks every row that holds it.
 | `device_tokens` | until `active=false` + 30 days | |
 | `Enrollment` with `revokedAt` | **indefinitely** | purchase history must survive a refund |
 | Raw uploads in S3 | until transcode succeeds + 30 days, then lifecycle to Glacier or delete | the HLS output is the product; the master is insurance |
+| `ai.messages`, `ai.voice_sessions` (designed) | 180 days | long enough to scroll back; they hold what a student typed or said |
+| `ai.turn_traces` (designed) | 30 days | debugging has a short useful life, and a trace repeats the student's text |
+| `ai.quiz_attempts`, `ai.quiz_answers` (designed) | **indefinitely** | the learning record |
+| `ai.usage_events` (designed) | 13 months | a year of cost history plus a month to compare against |
+| `ai` transcripts, chunks, summaries (designed) | while the lesson exists | derived from the video and removed with it |
+| `ai.agent_config_versions` (designed) | **indefinitely** | the record of what the agent was told to do, and by whom |
 
 **PII inventory** — `User.email`, `User.name`, `User.avatar`, `orders.user_email`,
 `notifications.target`, `device_tokens.token`. Deleting a user therefore touches
@@ -365,6 +411,19 @@ three stores and cannot be a single `DELETE`. Nothing implements that today;
 
 `orders.user_email` is duplicated PII, held deliberately so receipts need no
 user lookup. It is the one row an erasure request must not silently miss.
+
+**Free text from students** (`ai` schema, designed): `messages.content`,
+`quiz_answers.answer` and `turn_traces.input` hold whatever a student typed or
+said, so they can contain anything. All three are keyed by `user_id`, which makes
+an erasure a delete by user within one schema. Voice audio is never stored. The
+same text leaves the platform for the model provider on every request, and admins
+can read it in traces for 30 days; the Tutor tab says both
+(`ai-service/SYSTEM_DESIGN.md` §11.3).
+
+**Public by design** (instructor profiles, `backend/SYSTEM_DESIGN.md` Part V):
+an instructor's `username`, `name`, `bio` and `avatar`. `email` must never reach a
+public or cross-user response — the course endpoints returned the instructor's email
+until Part V's Phase 0.
 
 ---
 

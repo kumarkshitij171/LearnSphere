@@ -1,0 +1,57 @@
+// AI tutor - where ai-service sits and how data moves (cloud-architecture-diagram)
+// DESIGNED, NOT BUILT (24 Nov 2026). Grounded in ai-service/SYSTEM_DESIGN.md
+// sections 3, 6, 7, 8 and 25, and backend/SYSTEM_DESIGN.md Part VI.
+
+title AI Tutor - Ingestion, Typing and Voice
+
+Student [icon: user]
+Admin [icon: user-check]
+
+Apps [color: blue, label: "Existing services"] {
+  Frontend [icon: nextjs, label: "frontend :3000 - Tutor, Transcript, Lesson check, AI console"]
+  Backend [icon: nodejs, label: "backend :5000 - catalogue + internal API"]
+  Transcoder [icon: nodejs, label: "video-transcoder :7000 - unchanged"]
+}
+
+AIService [color: purple, label: "ai-service - Python, one codebase, three processes"] {
+  AiApi [icon: python, label: "api :8087 - REST, SSE, LiveKit tokens, admin"]
+  AiWorker [icon: python, label: "worker - transcribe, index, summarise, write questions"]
+  AiAgent [icon: python, label: "agent - one LiveKit Agent per graph node"]
+}
+
+Infra [color: green, label: "docker compose"] {
+  Kafka [icon: kafka, label: "Kafka - video.lifecycle"]
+  Postgres [icon: postgresql, label: "Postgres - schema ai, pgvector"]
+  ProcessedBucket [icon: aws-simple-storage-service, label: "S3 processed bucket - HLS"]
+  Redis [icon: redis, label: "Redis - burst limits"]
+}
+
+LiveKit [color: orange, label: "LiveKit Cloud"] {
+  Rooms [icon: video, label: "Rooms - WebRTC"]
+  Inference [icon: cloud, label: "Inference gateway - LLM, STT, TTS"]
+}
+
+Student > Frontend
+Admin > Frontend: /admin/ai - builder, traces
+
+// ingestion
+Transcoder > Backend: processed callback READY
+Backend > Kafka: video.ready, video.removed
+Kafka > AiWorker: consume, record a job
+AiWorker > Backend: internal API - lessons, reconcile
+AiWorker > ProcessedBucket: read lowest rendition audio
+AiWorker > Postgres: transcript, chunks + vectors, summary, questions
+AiWorker > Inference: summary, questions, second-pass check
+
+// typing
+Frontend > AiApi: cookie auth - transcript, chat SSE, quiz, admin
+AiApi > Backend: internal API - access check
+AiApi > Postgres: threads, attempts, agent config, traces
+AiApi > Redis: burst limit
+AiApi > Inference: the node's model
+
+// voice
+Frontend > Rooms: join with a token from api
+Rooms > AiAgent: dispatch learnsphere-tutor
+AiAgent > Inference: STT, LLM, TTS
+AiAgent > Postgres: turns, usage, traces

@@ -17,6 +17,9 @@ losing access to the tool.
 | `06-order-state-machine.eraser` | Flow Chart | Order and Payment State Machines |
 | `07-data-model.eraser` | Entity Relationship | LearnSphere Data Model |
 | `08-service-split.eraser` | Cloud Architecture | Service Split - Today vs Target |
+| `10-ai-tutor.eraser` | Cloud Architecture | AI Tutor - Ingestion, Typing and Voice (**designed, not built**; not yet pasted into Eraser) |
+
+`09` is reserved for the local CI/CD diagram planned in `deploy/README.md`.
 
 ## Which diagram answers which question
 
@@ -30,6 +33,7 @@ losing access to the tool.
 | Why is this order in this state? | 06 |
 | Where does this data live, and who may write it? | 07 |
 | What changes when `backend` splits? | 08 |
+| How does a lesson become captions, answers and a quiz? | 10 |
 
 ## Editing
 
