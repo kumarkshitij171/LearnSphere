@@ -52,12 +52,13 @@ import static org.mockito.Mockito.when;
         "lms.auth.access-token-secret=" + OrderFlowIntegrationTest.SECRET,
         "lms.catalogue.internal-api-key=test-internal-key",
         "lms.payment.mock.enabled=true",
+        "lms.payment.mock.webhook-secret=" + OrderFlowIntegrationTest.MOCK_SECRET,
         "lms.order.outbox.poll-interval-ms=200"
 })
 class OrderFlowIntegrationTest {
 
     static final String SECRET = "integration-access-secret";
-    private static final String MOCK_SECRET = "mock_webhook_secret";
+    static final String MOCK_SECRET = "mock_webhook_secret";
 
     @Container
     @ServiceConnection

@@ -1128,7 +1128,7 @@ Env-overridable, defaults matching `docker-compose.yml`.
 | `lms.order.default-currency` | `INR` |
 | `lms.order.topics.paid/failed/refunded` | `order.paid` / `order.failed` / `order.refunded` |
 | `lms.order.topics.notifications` | `notifications` |
-| `lms.payment.mock.enabled` | `true` in dev, `false` in prod |
+| `lms.payment.mock.enabled` | **`false` by default**; dev turns it on via `.env` (`MOCK_PAYMENTS_ENABLED=true`, plus `MOCK_WEBHOOK_SECRET`, which has no default). The `prod` profile refuses to start with it on |
 | `lms.payment.razorpay.enabled` / `key-id` / `key-secret` / `webhook-secret` | `false` / — |
 | `lms.payment.stripe.enabled` / `secret-key` / `webhook-secret` | `false` / — |
 

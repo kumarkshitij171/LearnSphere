@@ -57,6 +57,12 @@ every order a 500.
 Infra first: `docker compose up -d` from the repo root supplies Postgres
 (`5434`), Kafka (`9092`) and Redis (`6379`). Kafka UI on `8080`.
 
+
+**Mock payments are off by default** (`lms.payment.mock.enabled=${MOCK_PAYMENTS_ENABLED:false}`). The
+mock gateway lets anyone mark an order paid, so a local `.env` turns it on explicitly, with its own
+`MOCK_WEBHOOK_SECRET` (no default). `MockPaymentProvider` also refuses to start under the `prod`
+profile, and `PaymentDefaultsTest` pins both defaults. Never flip either default back.
+
 ## The rules that carry this service
 
 These are not style preferences. Each one is the difference between a payment
