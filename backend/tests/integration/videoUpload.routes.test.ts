@@ -16,12 +16,13 @@ const prisma: any = new PrismaClient();
 const cookie = (role: string, id = 'u1') =>
   `access_token=${generateAccessToken({ id, email: `${id}@x.com`, role } as any)}`;
 
+const VID = '0b5e7a2c-1d2f-4c3b-9a8e-123456789abc';
 const confirmBody = {
-  videoId: 'vid-1',
+  videoId: VID,
   courseId: 'c1',
   title: 'Lesson 1',
   mimeType: 'video/mp4',
-  originalKey: 'vid-1/original.mp4',
+  originalKey: `${VID}/original.mp4`,
 };
 
 describe('POST /video-upload (confirm)', () => {
@@ -36,14 +37,79 @@ describe('POST /video-upload (confirm)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('creates the video for the owning instructor (201) with courseId persisted', async () => {
+  describe('with S3', () => {
+    const { mockClient } = require('aws-sdk-client-mock');
+    const { S3Client, HeadObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+    const s3 = mockClient(S3Client);
+    const notFound = Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
+    const confirm = (body: object) =>
+      request(app).post('/api/v1/video-upload').set('Cookie', cookie('INSTRUCTOR', 'u1')).send(body);
+
+    beforeEach(() => {
+      s3.reset();
+      prisma.course.findUnique.mockResolvedValue({ id: 'c1', instructorId: 'u1' });
+      prisma.video.create.mockImplementation(({ data }: any) => Promise.resolve({ ...data, status: 'UPLOADED' }));
+    });
+    afterAll(() => s3.restore());
+
+    it('creates the video for the owning instructor (201) with courseId persisted', async () => {
+      s3.on(HeadObjectCommand).resolves({ ContentLength: 1024 });
+      const res = await confirm(confirmBody);
+      expect(res.status).toBe(201);
+      expect(prisma.video.create.mock.calls[0][0].data.courseId).toBe('c1');
+    });
+
+    it("ignores a client-supplied key: the source is always the lesson's own upload", async () => {
+      s3.on(HeadObjectCommand).resolves({ ContentLength: 1024 });
+      const res = await confirm({ ...confirmBody, originalKey: 'someone-else/original.mp4', originalS3Path: 's3://raw-video/x/original.mp4' });
+      expect(res.status).toBe(201);
+      expect(res.body.video.originalKey).toBe(`${VID}/original.mp4`);
+      expect(s3.commandCalls(HeadObjectCommand)[0].args[0].input.Key).toBe(`${VID}/original.mp4`);
+    });
+
+    it('refuses a confirm before the upload exists', async () => {
+      s3.on(HeadObjectCommand).rejects(notFound);
+      expect((await confirm(confirmBody)).status).toBe(400);
+      expect(prisma.video.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses and deletes an upload over 5 GB', async () => {
+      s3.on(HeadObjectCommand).resolves({ ContentLength: 5 * 1024 ** 3 + 1 });
+      s3.on(DeleteObjectCommand).resolves({});
+      expect((await confirm(confirmBody)).status).toBe(400);
+      expect(s3.commandCalls(DeleteObjectCommand)[0].args[0].input.Key).toBe(`${VID}/original.mp4`);
+      expect(prisma.video.create).not.toHaveBeenCalled();
+    });
+
+    it.each(['vid-1', '../x', ''])('refuses a videoId presign never issued (%p)', async (videoId) => {
+      expect((await confirm({ ...confirmBody, videoId })).status).toBe(400);
+      expect(s3.commandCalls(HeadObjectCommand)).toHaveLength(0);
+    });
+
+    it('deleting a lesson never deletes a raw object other than its own upload', async () => {
+      s3.on(DeleteObjectCommand).resolves({});
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      prisma.video.findUnique.mockResolvedValue({ id: VID, userId: 'u1', originalKey: 'victim/original.mp4', thumbnail: null });
+      const res = await request(app).delete(`/api/v1/video-upload/${VID}`).set('Cookie', cookie('INSTRUCTOR', 'u1'));
+      expect(res.status).toBe(200);
+      const deleted = s3.commandCalls(DeleteObjectCommand).map((c: any) => c.args[0].input.Key);
+      expect(deleted).not.toContain('victim/original.mp4');
+      warn.mockRestore();
+    });
+  });
+});
+
+describe('POST /video-upload/presign content type', () => {
+  it.each(['text/html', 'application/x-sh', 'image/svg+xml'])('refuses %p', async (contentType) => {
     prisma.course.findUnique.mockResolvedValue({ id: 'c1', instructorId: 'u1' });
-    prisma.video.create.mockResolvedValue({ id: 'vid-1', status: 'UPLOADED', title: 'Lesson 1', originalKey: 'vid-1/original.mp4' });
+    const res = await request(app).post('/api/v1/video-upload/presign').set('Cookie', cookie('INSTRUCTOR', 'u1')).send({ courseId: 'c1', contentType });
+    expect(res.status).toBe(400);
+  });
 
-    const res = await request(app).post('/api/v1/video-upload').set('Cookie', cookie('INSTRUCTOR', 'u1')).send(confirmBody);
-
-    expect(res.status).toBe(201);
-    expect(prisma.video.create.mock.calls[0][0].data.courseId).toBe('c1');
+  it.each(['video/mp4', 'video/quicktime', 'video/x-matroska', undefined])('accepts %p', async (contentType) => {
+    prisma.course.findUnique.mockResolvedValue({ id: 'c1', instructorId: 'u1' });
+    const res = await request(app).post('/api/v1/video-upload/presign').set('Cookie', cookie('INSTRUCTOR', 'u1')).send({ courseId: 'c1', contentType });
+    expect(res.status).toBe(200);
   });
 });
 
@@ -346,5 +412,120 @@ describe('lesson thumbnail', () => {
     const res = await request(app).delete('/api/v1/video-upload/vid-1').set('Cookie', cookie('INSTRUCTOR'));
     expect(res.status).toBe(200);
     expect(deletedKeys()).toEqual(expect.arrayContaining(['vid-1/original.mp4', previous]));
+  });
+});
+
+describe('free preview lessons', () => {
+  const paid = { id: 'c1', isPublished: true, price: 499 };
+  const lesson = (over: object = {}) => ({ id: 'vid-1', userId: 'owner', courseId: 'c1', title: 'L', status: 'READY', isPreview: false, Course: paid, ...over });
+  const patch = (body: object, id = 'owner') =>
+    request(app).patch('/api/v1/video-upload/vid-1').set('Cookie', cookie('INSTRUCTOR', id)).send(body);
+
+  beforeEach(() => {
+    prisma.$transaction.mockImplementation((fn: any) => fn(prisma));
+    prisma.$queryRaw.mockResolvedValue([{ id: 'c1' }]);
+    prisma.video.update.mockImplementation(({ data }: any) => Promise.resolve({ ...lesson(), ...data }));
+  });
+
+  describe('GET /video-upload/:videoId', () => {
+    it('plays a preview of a published course for a logged-in non-buyer', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson({ isPreview: true }));
+      const res = await request(app).get('/api/v1/video-upload/vid-1').set('Cookie', cookie('STUDENT', 'viewer'));
+      expect(res.status).toBe(200);
+      expect(res.body.video.isPreview).toBe(true);
+      expect(prisma.enrollment.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('still 403s a locked lesson for the same viewer', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      prisma.enrollment.findUnique.mockResolvedValue(null);
+      expect((await request(app).get('/api/v1/video-upload/vid-1').set('Cookie', cookie('STUDENT', 'viewer'))).status).toBe(403);
+    });
+
+    it('does not open a preview of an unpublished course', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson({ isPreview: true, Course: { ...paid, isPublished: false } }));
+      prisma.enrollment.findUnique.mockResolvedValue(null);
+      expect((await request(app).get('/api/v1/video-upload/vid-1').set('Cookie', cookie('STUDENT', 'viewer'))).status).toBe(403);
+    });
+
+    it('plays the first lesson of a published course for a logged-out visitor', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      prisma.video.findFirst.mockResolvedValue({ id: 'vid-1' });
+      const res = await request(app).get('/api/v1/video-upload/vid-1');
+      expect(res.status).toBe(200);
+      expect(prisma.enrollment.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('plays the first lesson for a logged-in non-buyer without an enrolment check', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      prisma.video.findFirst.mockResolvedValue({ id: 'vid-1' });
+      expect((await request(app).get('/api/v1/video-upload/vid-1').set('Cookie', cookie('STUDENT', 'viewer'))).status).toBe(200);
+      expect(prisma.enrollment.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("does not open a draft course's first lesson", async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson({ Course: { ...paid, isPublished: false } }));
+      prisma.video.findFirst.mockResolvedValue({ id: 'vid-1' });
+      expect((await request(app).get('/api/v1/video-upload/vid-1')).status).toBe(401);
+    });
+
+    it('answers 401 to a logged-out visitor on any other lesson', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      prisma.video.findFirst.mockResolvedValue({ id: 'some-other-first' });
+      expect((await request(app).get('/api/v1/video-upload/vid-1')).status).toBe(401);
+    });
+
+    it('needs a login, preview or not', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson({ isPreview: true }));
+      expect((await request(app).get('/api/v1/video-upload/vid-1')).status).toBe(401);
+    });
+  });
+
+  describe('PATCH /video-upload/:videoId { isPreview }', () => {
+    it('marks a lesson as a preview under a lock on the course row, not counting the free first lesson', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      prisma.video.findFirst.mockResolvedValue({ id: 'first-1' });
+      prisma.video.count.mockResolvedValue(1);
+      const res = await patch({ isPreview: true });
+      expect(res.status).toBe(200);
+      expect(res.body.video.isPreview).toBe(true);
+      expect(prisma.$queryRaw).toHaveBeenCalled();
+      expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.video.count.mock.invocationCallOrder[0]);
+      expect(prisma.video.count.mock.calls[0][0].where).toEqual({
+        courseId: 'c1', isPreview: true, status: { not: 'FAILED' }, id: { notIn: ['vid-1', 'first-1'] },
+      });
+    });
+
+    it('refuses a third preview with 409 PREVIEW_LIMIT', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      prisma.video.count.mockResolvedValue(2);
+      const res = await patch({ isPreview: true });
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('PREVIEW_LIMIT');
+      expect(prisma.video.update).not.toHaveBeenCalled();
+    });
+
+    it('refuses a preview on a free course with 400', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson({ Course: { ...paid, price: 0 } }));
+      expect((await patch({ isPreview: true })).status).toBe(400);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('turns a preview off without counting', async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson({ isPreview: true }));
+      const res = await patch({ isPreview: false });
+      expect(res.status).toBe(200);
+      expect(res.body.video.isPreview).toBe(false);
+      expect(prisma.video.count).not.toHaveBeenCalled();
+    });
+
+    it("refuses someone else's lesson with 403", async () => {
+      prisma.video.findUnique.mockResolvedValue(lesson());
+      expect((await patch({ isPreview: true }, 'intruder')).status).toBe(403);
+    });
+
+    it('rejects a non-boolean isPreview', async () => {
+      expect((await patch({ isPreview: 'yes' })).status).toBe(400);
+    });
   });
 });

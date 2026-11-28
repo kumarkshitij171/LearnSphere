@@ -3,10 +3,10 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { ChevronRight, Clock, Film, Layers, Lock, Share2, Sparkles } from 'lucide-react';
-import { AppShell } from '@/components/app-shell';
-import { BuyCourse } from '@/components/buy-course';
+import { ChevronRight, Clock, Film, Layers, Loader2, Lock, Play, Share2, Sparkles } from 'lucide-react';
+import { BuyCourse, LoginToBuy } from '@/components/buy-course';
 import { CourseCover } from '@/components/course-cover';
+import { CurriculumList } from '@/components/course/curriculum-list';
 import { InstructorPreviewBar } from '@/components/course/instructor-preview-bar';
 import { LessonPlaylist } from '@/components/course/lesson-playlist';
 import { ProgressCard } from '@/components/course/progress-card';
@@ -17,9 +17,10 @@ import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toaster';
-import { useRequireAuth } from '@/hooks/useRequireAuth';
-import { coursesApi, getApiErrorMessage, type CourseDetail, type CourseVideo } from '@/lib/api';
-import { courseLength, lessonLength, pluralize } from '@/lib/format';
+import { ViewerShell } from '@/components/viewer-shell';
+import { useOptionalUser } from '@/hooks/useOptionalUser';
+import { coursesApi, getApiErrorMessage, videosApi, type CourseDetail, type CourseVideo, type CurriculumEntry } from '@/lib/api';
+import { courseLength, pluralize } from '@/lib/format';
 import { formatPrice } from '@/lib/money';
 import { masterPlaylistUrl } from '@/lib/playback';
 import { loadProgress, recordProgress, resumePosition, type ProgressMap } from '@/lib/progress';
@@ -44,7 +45,8 @@ function topQuality(lessons: CourseVideo[]): string | null {
 }
 
 function CoursePage() {
-  const { user, checking } = useRequireAuth();
+  // public page: anyone sees the course; watching needs a login
+  const { user, checking } = useOptionalUser();
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -56,6 +58,9 @@ function CoursePage() {
   const [progress, setProgress] = useState<ProgressMap>({});
   const [theater, setTheater] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
+  // a free preview playing for a viewer who has not bought the course
+  const [preview, setPreview] = useState<{ position: number; video: CourseVideo } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   useEffect(() => setTheater(readTheater()), []);
   useEffect(() => {
@@ -69,11 +74,15 @@ function CoursePage() {
     return c;
   }, [courseId]);
 
+  // After the session check, never alongside it: an expired access cookie is dropped by the browser,
+  // so a parallel request would go out anonymous and miss what a logged-in viewer gets (preview ids).
+  const viewerId = user?.id ?? null;
   useEffect(() => {
+    if (checking) return;
     reloadCourse()
       .catch((e) => setError(getApiErrorMessage(e, 'Could not load the course.')))
       .finally(() => setLoading(false));
-  }, [reloadCourse]);
+  }, [reloadCourse, checking, viewerId]);
 
   // students only ever see ready lessons; the instructor preview shows exactly the same
   const lessons = useMemo(() => course?.videos.filter((v) => v.status === 'READY') ?? [], [course]);
@@ -91,6 +100,25 @@ function CoursePage() {
 
   const active = lessons.find((l) => l.id === activeId) ?? null;
   const activeIndex = active ? lessons.indexOf(active) : -1;
+  // whatever is on screen: an owned lesson, or a preview
+  const playing = course?.canAccessVideos ? active : preview?.video ?? null;
+
+  const playPreview = useCallback(
+    async (entry: CurriculumEntry) => {
+      if (!entry.videoId) return;
+      setPreviewLoading(true);
+      try {
+        const video = await videosApi.getById(entry.videoId);
+        setPreview({ position: entry.position, video });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (e) {
+        toast.error(getApiErrorMessage(e, 'Could not play this preview.'));
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    []
+  );
 
   const select = useCallback(
     (lesson: CourseVideo) => {
@@ -125,16 +153,16 @@ function CoursePage() {
   const lastReport = useRef<{ videoId: string; position: number } | null>(null);
   const onProgress = useCallback(
     (position: number, duration: number, ended: boolean) => {
-      if (!user || !active) return;
+      if (!user || !playing) return;
       const before = lastReport.current;
-      const step = before?.videoId === active.id ? position - before.position : 0;
-      lastReport.current = { videoId: active.id, position };
-      const wasDone = Boolean(progress[active.id]?.completed);
-      const next = recordProgress(user.id, courseId, active.id, position, duration, ended);
-      recordActivity(user.id, ended ? 0 : step, !wasDone && Boolean(next[active.id]?.completed));
+      const step = before?.videoId === playing.id ? position - before.position : 0;
+      lastReport.current = { videoId: playing.id, position };
+      const wasDone = Boolean(progress[playing.id]?.completed);
+      const next = recordProgress(user.id, courseId, playing.id, position, duration, ended);
+      recordActivity(user.id, ended ? 0 : step, !wasDone && Boolean(next[playing.id]?.completed));
       setProgress(next);
     },
-    [user, active, courseId, progress]
+    [user, playing, courseId, progress]
   );
 
   const share = async () => {
@@ -150,7 +178,9 @@ function CoursePage() {
     }
   };
 
-  if (checking || !user || loading) {
+  const selfPath = `/courses/${courseId}`;
+
+  if (checking || loading) {
     return (
       <main className="min-h-screen bg-background">
         <div className="mx-auto grid max-w-[1600px] gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_400px] lg:px-8">
@@ -170,7 +200,7 @@ function CoursePage() {
 
   if (!course) {
     return (
-      <AppShell user={user}>
+      <ViewerShell user={user} next={selfPath}>
         <div className="mx-auto max-w-xl px-4 py-20">
           <EmptyState
             icon={<Film />}
@@ -178,17 +208,43 @@ function CoursePage() {
             description={error ?? 'It may have been unpublished or removed.'}
             action={
               <Button asChild variant="outline">
-                <Link href="/dashboard">Browse courses</Link>
+                <Link href={user ? '/dashboard' : '/'}>{user ? 'Browse courses' : 'Go home'}</Link>
               </Button>
             }
           />
         </div>
-      </AppShell>
+      </ViewerShell>
     );
   }
 
   const totalLength = lessons.reduce((s, l) => s + (l.duration ?? 0), 0);
   const curriculum = course.curriculum ?? [];
+  // the first lesson is free for anyone (it carries its id even logged out); other previews need a login
+  const firstPreview = curriculum.find((c) => c.videoId) ?? curriculum.find((c) => c.isPreview) ?? null;
+
+  const previewPlayer =
+    !course.canAccessVideos && preview ? (
+      <div className="overflow-hidden rounded-[14px] border border-border">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-highlight px-4 py-2 text-sm text-highlight-foreground">
+          <span>
+            <strong className="font-semibold">Free preview</strong> — {curriculum.length > 1 ? `buy to unlock all ${pluralize(curriculum.length, 'lesson')}` : 'buy the course to keep it'}
+          </span>
+          <button type="button" onClick={() => setPreview(null)} className="underline underline-offset-4">
+            Close preview
+          </button>
+        </div>
+        <VideoPlayer
+          key={preview.video.id}
+          src={masterPlaylistUrl(preview.video)}
+          title={preview.video.title}
+          shortcuts="global"
+          autoPlay
+          startAt={resumePosition(progress[preview.video.id])}
+          onProgress={onProgress}
+          maxHeightVh={72}
+        />
+      </div>
+    ) : null;
   const quality = topQuality(lessons);
   const aboutLong = course.description.length > 280;
 
@@ -219,6 +275,17 @@ function CoursePage() {
           <p className="text-sm font-medium text-white/90">
             {curriculum.length ? `${pluralize(curriculum.length, 'lesson')} waiting for you` : 'Lessons are on the way'}
           </p>
+          {firstPreview ? (
+            firstPreview.videoId ? (
+              <Button size="sm" variant="secondary" className="gap-2" onClick={() => playPreview(firstPreview)} disabled={previewLoading}>
+                {previewLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />} Watch a free preview
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" asChild>
+                <Link href={`/login?next=${encodeURIComponent(selfPath)}`}>Log in to watch a free preview</Link>
+              </Button>
+            )
+          ) : null}
         </div>
       </div>
     </CourseCover>
@@ -226,7 +293,7 @@ function CoursePage() {
 
   const purchase = (
     <Suspense fallback={null}>
-      <BuyCourse course={course} reloadCourse={reloadCourse} />
+      {user ? <BuyCourse course={course} reloadCourse={reloadCourse} /> : <LoginToBuy course={course} />}
     </Suspense>
   );
 
@@ -292,19 +359,13 @@ function CoursePage() {
       </section>
 
       {!course.canAccessVideos && curriculum.length ? (
-        <section className="overflow-hidden rounded-[14px] border border-border bg-background">
-          <h2 className="border-b border-border px-5 py-3.5 font-semibold">What you&apos;ll watch</h2>
-          <ol className="divide-y divide-border">
-            {curriculum.map((c, i) => (
-              <li key={`${i}-${c.title}`} className="flex items-center gap-3 px-5 py-3 text-sm">
-                <span className="w-5 text-xs tabular-nums text-muted-foreground">{i + 1}</span>
-                <Lock className="h-3.5 w-3.5 text-muted-foreground/70" />
-                <span className="flex-1 truncate">{c.title}</span>
-                <span className="text-xs tabular-nums text-muted-foreground">{lessonLength(c.duration)}</span>
-              </li>
-            ))}
-          </ol>
-        </section>
+        <CurriculumList
+          courseId={course.id}
+          curriculum={curriculum}
+          playingPosition={preview?.position ?? null}
+          onPlayPreview={playPreview}
+          loginHref={user ? undefined : `/login?next=${encodeURIComponent(selfPath)}`}
+        />
       ) : null}
     </div>
   );
@@ -337,11 +398,11 @@ function CoursePage() {
   );
 
   return (
-    <AppShell user={user}>
+    <ViewerShell user={user} next={selfPath}>
       {canManage ? <InstructorPreviewBar courseId={course.id} published={course.isPublished} /> : null}
       <div className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6 lg:px-8">
         <nav className="mb-4 flex items-center gap-1.5 text-sm text-muted-foreground" aria-label="Breadcrumb">
-          <Link href="/dashboard" className="transition-colors hover:text-foreground">
+          <Link href={user ? '/dashboard' : '/'} className="transition-colors hover:text-foreground">
             Home
           </Link>
           <ChevronRight className="h-3.5 w-3.5" />
@@ -359,14 +420,14 @@ function CoursePage() {
         ) : (
           <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_400px]">
             <div className="min-w-0 space-y-6">
-              {course.canAccessVideos ? player ?? noLessons : lockedHero}
+              {course.canAccessVideos ? player ?? noLessons : previewPlayer ?? lockedHero}
               {details}
             </div>
             <aside className="space-y-4 lg:sticky lg:top-20">{rail}</aside>
           </div>
         )}
       </div>
-    </AppShell>
+    </ViewerShell>
   );
 }
 

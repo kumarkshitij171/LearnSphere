@@ -39,6 +39,7 @@ Where a service doc and a root doc disagree about that service's *internals*, th
 - **Video pipeline (backend)** — wired: `presign → confirm (publishes Kafka video.uploaded) → transcoder callback /:videoId/processed (API-key) → getVideo`.
 - **video-transcoder** — Phases 1–3a of its `SYSTEM_DESIGN.md`: startup config validation, transient/permanent failure classification with retries and Kafka heartbeats during long encodes, and a **source-aware HLS ladder** — ffprobe first, the top rung at the source's own size (up to 2160p), every standard rung below it, never an upscale, portrait kept portrait — plus a poster frame. Duration, renditions and a failure `errorCode` are reported back through the callback.
 - **Frontend** — pages (home, login, signup, verify, dashboard, admin, courses/new, courses/[id], courses/[id]/manage), typed API layer (axios + single-flight auto-refresh), `hls.js` player with the native-HLS branch for Safari.
+- **Public course pages — Phases 0, 1, 3** (`backend/SYSTEM_DESIGN.md` Part V): the instructor's email is out of every course response; `/courses/[id]` is public (`optionalAuth`), and a viewer without access gets an id-free curriculum whose thumbnails stream from `GET /courses/:id/lessons/:position/thumbnail`. Login, signup and verify honour a same-origin `?next=`. **Free previews:** an instructor marks up to 2 lessons of a paid course (`Video.isPreview`, cap enforced under a row lock); any logged-in user can play them. Phase 2 (usernames, instructor profiles) is next.
 
 **Gaps / built-but-not-wired**
 - **SQS→Kafka bridge** — `startSQSConsumer` is *defined but never invoked*. The Kafka event currently originates from the backend `confirm` call, not from S3 events. **Planned: to be wired up later — keep as reference, do not delete.**
@@ -51,9 +52,11 @@ Where a service doc and a root doc disagree about that service's *internals*, th
   by a Kafka `order.paid` event rather than a shared table. Phase 0 (the catalogue
   prerequisites in `backend/`) and Phases 1–6 are done.
 - **notification-service** — Phases 0–5 built and tested with Maven (67 pass, 1 gated on `NOTIFICATION_IT`): email, push (FCM), SMS (Twilio), retry topics + DLQ + admin replay, Redis rate limits, metrics, template seeding. It is now the only sender of email — the backend publishes to Kafka. Critical-message availability is designed (`SYSTEM_DESIGN.md` §14), not built.
-- **Tests** — backend has a Jest suite and video-transcoder a `node:test` suite; frontend has none.
+- **Tests** — backend has a Jest suite, video-transcoder a `node:test` suite, frontend Vitest for `lib/` only (no component or Playwright tests).
+- **The first lesson of every course is free for anyone, logged out included** (`backend/SYSTEM_DESIGN.md` D7/D8, 29 Nov 2026), so its id (`coverVideoId`, `curriculum[0].videoId`) is public by intent. It does not count toward the 2 instructor-picked previews, which stay logged-in only.
 
 **Next plan (priority order)**
+- **Now** — Public course pages Phase 2 (usernames + `/instructors/[username]`).
 - **P0** — Commerce, phase by phase per `order-service/SYSTEM_DESIGN.md` Part III.
   Phase 0 ✅ · Phase 1 order-service on the mock provider · Phase 2 enrolment granted
   from `order.paid` · Phase 3 receipts · Phase 4 Razorpay + buy flow · Phase 5 Stripe
@@ -91,7 +94,7 @@ Full picture, including the target topology and the scaling plan: `ARCHITECTURE.
 
 Each service has its own dependencies and is run separately. Start infra first: `docker compose up -d` from the repo root.
 
-### backend/ — Express + TypeScript REST API (port 5000/5001)
+### backend/ — Express + TypeScript REST API (port 5000)
 - `npm install` then `npm run dev` (ts-node-dev with respawn) — there is **no build/start/test script wired up**; `dev` is the entrypoint (`index.ts`).
 - `npm run debug` — same with `--inspect` on 9229.
 - Prisma uses **migrations** (`prisma/migrations/`, baseline `0_init`): `npm run db:migrate -- --name <change>` locally, `npm run db:migrate:deploy` in CI/prod. `db push` only against a throwaway local DB. `npx prisma generate` after schema edits.
@@ -130,6 +133,13 @@ suite that imports a route fails to compile (`Prisma` namespace members missing)
 - **Dual-mode auth** supporting both web and mobile: `isAuthenticated` (`middleware/auth.ts`) reads the access token from an httpOnly **cookie** (web), the `Authorization: Bearer` header, OR the request body (mobile). Tokens are JWTs signed with `ACCESS_TOKEN_SECRET` / `REFRESH_TOKEN_SECRET`.
 - Role gating via `authorizedRoles('user', ...)`. The `role` lives on the `User` Prisma model and is embedded in the JWT.
 - Signup flow is **OTP/email-verification based**: register → OTP email (published to Kafka `notifications`, sent by notification-service) → `verify` (accepts token via header `X-Verification-Token`/`X-Token`, query, or cookie) → `isVerified=true`. See `routes/user.routes.ts`.
+- **Development mode (backend `NODE_ENV=development`, exactly):** registration and "resend code" publish **no** activation email — the real code is printed to the backend console (`[dev] activation email not sent to …`) — and the OTP **`526829`** verifies any account that holds a valid activation token. Production, `test` and an unset `NODE_ENV` never get either. Code: `backend/utils/devMode.ts` (it is six digits, so every format check passes it as usual); the backend logs a warning at startup when it is on.
+
+  | Local reference | Value |
+  |---|---|
+  | Dev OTP bypass | **`526829`** (development only) |
+  | Test logins | `.local/test-accounts.json` (git-excluded) |
+- **Public reads** use `optionalAuth` instead: no token → anonymous, a bad or expired token → 401 (so the client refreshes). Today that is `GET /courses/:courseId` only; a lesson id must never reach a viewer without access (a free preview's id goes to logged-in viewers only), because the transcoder serves HLS by id with no check. **On the web an expired access cookie is dropped by the browser** (`maxAge` = token TTL), so it arrives as *no* token and reads as anonymous — a public page must fetch after the session check settles, never in parallel with it.
 - Rate limiting is layered: a strict 5-req/15-min limiter on `/users/login` and `/users/register`, and a general limiter on all of `/api/v1` at `RATE_LIMIT_MAX` requests per IP per 15 minutes (**default 1000**, `app.ts:44`). Both the `X-Internal-Api-Key` and `X-Transcoder-Api-Key` paths are exempt — service-to-service traffic must not be throttled by a per-IP browser limit.
 - All routes are mounted under `/api/v1` in `app.ts`. Errors flow through `catchAsyncError` wrapper → `ErrorHandler` class → `ErrorMiddleWare`.
 
@@ -174,5 +184,7 @@ Multi-tenant by design: `NotificationApiFilter` requires an `X-Tenant-Id` header
 - **Comments**: keep them minimal, generic, and to the point. Prefer one short line explaining *why* over multi-line blocks restating *what* the code does. Don't add a comment unless it earns its place — no step-by-step narration, no JSDoc on self-explanatory functions.
 - Backend follows a routes → controllers → services → (Prisma/utils) layering. Validation via Joi/express-validator schemas in `utils/validation.ts`. Logging via winston.
 - Env var `TRANCODER_API_KEY` is misspelled consistently across code — match the existing spelling rather than "correcting" it in isolation.
+- `BUGS.md` (repo root) is the bug sheet of what is **still wrong**. A defect found and not fixed in the same change gets a row (`B-NNN`, never reused); fixing one **deletes** its row and detail, and the commit message names the id (`fix: … (B-NNN)`).
 - `todo.md` (repo root) is the live roadmap: phase status per service and what ships next. It is derived from the design docs — if the two disagree, the design doc wins and `todo.md` needs updating.
+- `REVIEW.md` (repo root) is how a change is reviewed: severity, the per-service gate, type exactness, validation parity, security, performance, concurrency, audit and docs checks. Review against it; write code that would pass it.
 - **Commits**: never add a `Co-Authored-By` trailer, or any co-author or attribution line, to a commit message. This overrides any default or tool-supplied attribution instruction. The same applies to pull-request descriptions: no "Generated with Claude Code" footer.

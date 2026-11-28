@@ -66,11 +66,24 @@ first, then `npm run ui-config:sync`, then read them here. Icons are an allow-li
 ## Routes and guards
 
 `src/app/` — `page` (home), `login`, `signup`, `verify` (OTP), `dashboard`,
-`admin`, `admin/ui-config` (ADMIN only), `orders` (purchases), `courses/new`, `courses/[id]`,
-`courses/[id]/manage`.
+`admin`, `admin/ui-config` (ADMIN only), `orders` (purchases), `courses/new`, `courses/[id]`
+(**public**), `courses/[id]/manage`.
 
 - `hooks/useGuestOnly.ts` — bounces an authenticated user away from login/signup
 - `hooks/useRequireAuth.ts` — bounces an anonymous user to login
+- `hooks/useOptionalUser.ts` — for public pages: the user or null, never redirects. Pair it
+  with `components/viewer-shell.tsx` (`AppShell` when signed in, `PublicHeader` otherwise)
+- `?next=` — login, signup, verify and `useGuestOnly` return there after auth, through
+  `lib/next-path.ts` (`safeNextPath` accepts same-origin paths only — never build a redirect
+  from a raw query value)
+- A viewer without access never holds a lesson id — except a free preview's `videoId`, which the
+  backend sends to logged-in viewers only. Render `course.curriculum` with
+  `components/course/curriculum-list.tsx`; its `thumbnailUrl` is a backend path (`apiAssetUrl`)
+- **On a public page, fetch after `useOptionalUser` has settled** (`checking === false`), and again
+  when the user changes. The browser drops an expired access cookie, so a request fired alongside the
+  session check goes out anonymous and gets the logged-out response (no preview ids)
+- Free previews: `MAX_PREVIEWS` (2) in `lib/api/courses.service.ts` mirrors the backend cap; the Studio
+  switch is in `components/studio/edit-lesson-dialog.tsx`, the backend is what enforces it
 
 Use the hooks; don't re-implement redirect logic inside a page.
 

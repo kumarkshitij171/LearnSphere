@@ -122,7 +122,7 @@ Check delivery with `GET /api/v1/notifications/<notificationId>` (same headers).
 
 Without them, the bell's inbox still works and shows "Browser push · Not set up yet".
 
-> **Known port mismatch — set these explicitly.** The services and the frontend disagree about their own defaults: `backend` defaults to `5000` while the frontend's `NEXT_PUBLIC_API_BASE_URL` defaults to `5001`, and the transcoder defaults to `7000` while `NEXT_PUBLIC_TRANSCODER_URL` defaults to `7070`. It only works because the env vars are normally set. Tracked in `ARCHITECTURE.md` §9 — until it is settled, set both variables rather than relying on a default.
+> **Ports.** backend `5000`, video-transcoder `7000`, order-service `8086`, notification-service `8085`, frontend `3000`. Every default, `.env.sample` and the frontend's fallbacks agree (settled 29 Nov 2026, `ARCHITECTURE.md` §9).
 
 ## Database
 

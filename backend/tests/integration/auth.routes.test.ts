@@ -296,6 +296,31 @@ describe('POST /verify', () => {
   });
 });
 
+describe('POST /verify token precedence', () => {
+  it("uses the link's token over a leftover token cookie from an earlier signup", async () => {
+    prisma.user.update.mockResolvedValue({});
+    prisma.user.findUnique.mockResolvedValue(baseUser());
+    const stale = await createActivationToken({ ...baseUser(), id: 'earlier-signup' } as any);
+    const { token, activationCode } = await createActivationToken(baseUser() as any);
+
+    const res = await request(app)
+      .post('/api/v1/users/verify')
+      .set('Cookie', `token=${stale.token}`)
+      .send({ otp: activationCode, token });
+
+    expect(res.status).toBe(200);
+    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: baseUser().id }, data: { isVerified: true } });
+  });
+
+  it('still falls back to the cookie when the request carries no token', async () => {
+    prisma.user.update.mockResolvedValue({});
+    prisma.user.findUnique.mockResolvedValue(baseUser());
+    const { token, activationCode } = await createActivationToken(baseUser() as any);
+    const res = await request(app).post('/api/v1/users/verify').set('Cookie', `token=${token}`).send({ otp: activationCode });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe('POST /verify brute-force guard', () => {
   it('refuses a code that has used up its attempts, even with the right digits', async () => {
     prisma.user.findUnique.mockResolvedValue(baseUser());

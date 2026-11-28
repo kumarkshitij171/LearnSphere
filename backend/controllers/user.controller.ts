@@ -1,7 +1,8 @@
+import { prisma } from '../utils/prisma';
 import { NextFunction, Request, Response } from "express";
 import { catchAsyncError } from "../middleware/catchAsyncError";
 import ErrorHandler from "../utils/ErrorHandler";
-import { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { publishActivationEmail } from "../services/notification.service";
 import { allowOtpAttempt, allowResend } from "../services/otpGuard.service";
 import { createActivationToken, encryptedPassword, generateAccessToken, generateTokens, hashToken, verifyPassword, verifyRefreshToken, verifyToken } from "../services/user.service";
@@ -9,8 +10,6 @@ import jwt, { JwtPayload } from 'jsonwebtoken';
 import { validatePassword } from "../utils/passwordValidation";
 
 const RESEND_MESSAGE = "If this email has an account waiting to be verified, we've sent it a new code. Already verified? Log in instead.";
-
-const prisma = new PrismaClient();
 
 const REFRESH_COOKIE_PATH = '/api/v1/users/refresh-token';
 
@@ -129,9 +128,10 @@ export const verifyUser = catchAsyncError(async (req: Request, res: Response, ne
             (authHeader && authHeader.startsWith('Bearer ') ? authHeader.substring(7) : null) ||
             (req.headers['x-verification-token'] as string) ||
             (req.headers['x-token'] as string) ||
-            req.cookies.token || 
-            req.body.token || 
-            req.query.token;
+            req.body.token ||
+            req.query.token ||
+            // last: a token the request carries explicitly (the email link's) beats a leftover cookie
+            req.cookies.token;
         
         // Support both query (GET) and body (POST) for backward compatibility
         const otp = req.method === 'POST' ? req.body.otp : req.query.otp;
@@ -412,5 +412,4 @@ export const logoutUser = catchAsyncError(async (req: Request, res: Response, ne
         return next(new ErrorHandler(400, error.message || "Logout failed"));
     }
 });
-
 

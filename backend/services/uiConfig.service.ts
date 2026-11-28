@@ -1,11 +1,10 @@
+import { prisma } from '../utils/prisma';
 import fs from 'fs';
 import path from 'path';
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { validateUiConfig, Problem } from '../utils/uiConfigValidator';
 import { checksumOf } from '../utils/canonicalJson';
 import { CURRENT_SCHEMA_VERSION, migrateUiConfig } from '../config/ui/migrations';
-
-const prisma = new PrismaClient();
 
 const STATE_ID = 'ui';
 const FALLBACK_SCAN = 20;
@@ -36,6 +35,17 @@ export const readDefaultConfig = (): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(DEFAULT_PATH, 'utf8'));
 
 const asDocument = (stored: Prisma.JsonValue) => migrateUiConfig(stored) as Record<string, unknown>;
+
+// Drafts outlive schema bumps too. One that cannot be migrated is returned as stored, so the editor
+// can still show it and its problems rather than failing to open.
+const draftDocument = (stored: Prisma.JsonValue) => {
+  try {
+    return asDocument(stored);
+  } catch (error) {
+    console.error('[ui-config] a draft could not be migrated; returning it as stored:', error);
+    return stored as Record<string, unknown>;
+  }
+};
 
 /**
  * The live document, read from the database on every call — no in-process copy, so every replica
@@ -121,7 +131,10 @@ export const getAdminView = async (authorId: string) => {
       })
     : null;
   const draft = await prisma.uiConfigDraft.findUnique({ where: { authorId } });
-  return { published, draft };
+  return {
+    published: published ? { ...published, config: draftDocument(published.config) } : null,
+    draft: draft ? { ...draft, config: draftDocument(draft.config) } : null,
+  };
 };
 
 export const listVersions = async (page = 1, limit = 30) => {
@@ -195,11 +208,12 @@ export const publishDraft = async (authorId: string, baseVersion: number, messag
     const state = await prisma.uiConfigState.findUnique({ where: { id: STATE_ID } });
     throw new StaleBaseError(state?.publishedVersion ?? 0);
   }
-  const result = validateUiConfig(draft.config);
+  const config = draftDocument(draft.config);
+  const result = validateUiConfig(config);
   if (!result.ok) throw new InvalidConfigError(result.problems);
   const version = await appendVersion({
     base: baseVersion,
-    config: draft.config,
+    config: config as Prisma.InputJsonValue,
     message,
     createdById: authorId,
     deleteDraftOf: authorId,

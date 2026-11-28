@@ -18,6 +18,7 @@ losing access to the tool.
 | `07-data-model.eraser` | Entity Relationship | LearnSphere Data Model |
 | `08-service-split.eraser` | Cloud Architecture | Service Split - Today vs Target |
 | `10-ai-tutor.eraser` | Cloud Architecture | AI Tutor - Ingestion, Typing and Voice (**designed, not built**; not yet pasted into Eraser) |
+| `11-public-course-page.eraser` | Sequence | Public Course Page - Curriculum, Thumbnails, Free Previews |
 
 `09` is reserved for the local CI/CD diagram planned in `deploy/README.md`.
 
@@ -34,6 +35,7 @@ losing access to the tool.
 | Where does this data live, and who may write it? | 07 |
 | What changes when `backend` splits? | 08 |
 | How does a lesson become captions, answers and a quiz? | 10 |
+| What does a visitor see before buying, and how do free previews play? | 11 |
 
 ## Editing
 

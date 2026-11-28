@@ -48,3 +48,18 @@ describe('activation email → notification-service', () => {
     expect(new Set(sent)).toEqual(used);
   });
 });
+
+describe('activation email in development', () => {
+  const realEnv = process.env.NODE_ENV;
+  afterEach(() => { process.env.NODE_ENV = realEnv; });
+
+  it('is not published when NODE_ENV is development, and the caller still sees success', async () => {
+    process.env.NODE_ENV = 'development';
+    const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    mockSend.mockClear();
+    expect(await publishActivationEmail(user, '482113', 'u', 't')).toBe(true);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(info.mock.calls[0][0]).toContain('482113');
+    info.mockRestore();
+  });
+});

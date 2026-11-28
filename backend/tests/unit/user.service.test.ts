@@ -187,3 +187,29 @@ describe('user.service - activation token', () => {
     expect(await verifyToken(token, 'abcdef')).toBe(false);
   });
 });
+
+describe('user.service - development OTP bypass', () => {
+  const realEnv = process.env.NODE_ENV;
+  afterEach(() => { process.env.NODE_ENV = realEnv; });
+
+  it.each(['test', 'production', undefined])('rejects 526829 when NODE_ENV is %p', async (nodeEnv) => {
+    if (nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = nodeEnv;
+    const { token } = await createActivationToken(baseUser);
+    expect(await verifyToken(token, '526829')).toBe(false);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('accepts 526829 in development, for the account the token names', async () => {
+    process.env.NODE_ENV = 'development';
+    prisma.user.update.mockResolvedValue({});
+    const { token } = await createActivationToken(baseUser);
+    expect(await verifyToken(token, '526829')).toBe(true);
+    expect(prisma.user.update).toHaveBeenCalledWith({ where: { id: baseUser.id }, data: { isVerified: true } });
+  });
+
+  it('still needs a valid activation token in development', async () => {
+    process.env.NODE_ENV = 'development';
+    expect(await verifyToken('garbage', '526829')).toBe(false);
+  });
+});
+

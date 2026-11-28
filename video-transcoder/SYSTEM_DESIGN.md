@@ -620,7 +620,7 @@ Vitest, for the same reason as the frontend: no Babel against ESM.
 | `LOCALSTACK_ENDPOINT` | `http://localhost:4566` | |
 | `AWS_REGION` | `us-east-1` | |
 | `S3_RAW_VIDEO_BUCKET` / `S3_PROCESSED_VIDEO_BUCKET` | — | **required in practice**; a missing processed bucket is only discovered at request time |
-| `BACKEND_API_URL` | `http://localhost:5001` | §12.1 |
+| `BACKEND_API_URL` | required at startup; locally `http://localhost:5000` | §12.1 (ports settled 29 Nov 2026) |
 | `TRANCODER_API_KEY` | — | **misspelled consistently.** Match it. Should be required at startup — §4.2 ② |
 | `CORS_ALLOW_ORIGIN` | `http://localhost:3000` | |
 | `TRANSCODE_MAX_RUNG` | `2160` | tallest rung produced (§7.1); whole number ≥ 240, checked at startup |

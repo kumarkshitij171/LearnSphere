@@ -13,8 +13,9 @@ import {
   presignCourseThumbnail,
   confirmCourseThumbnail,
   deleteCourseThumbnail,
+  getLessonThumbnailAt,
 } from '../controllers/course.controller';
-import { isAuthenticated, authorizedRoles } from '../middleware/auth';
+import { isAuthenticated, authorizedRoles, optionalAuth } from '../middleware/auth';
 import { requireCourseOwner } from '../middleware/ownership';
 import { validate } from '../utils/validation';
 import {
@@ -56,7 +57,9 @@ router.put(
 );
 router.delete('/:courseId/thumbnail', isAuthenticated, requireCourseOwner, deleteCourseThumbnail);
 
-router.get('/:courseId', isAuthenticated, getCourse);
+// Public: anyone can see a published course and its lesson images; watching still needs a login.
+router.get('/:courseId/lessons/:position/thumbnail', getLessonThumbnailAt);
+router.get('/:courseId', optionalAuth, getCourse);
 
 router.patch(
   '/:courseId',

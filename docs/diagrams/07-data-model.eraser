@@ -6,7 +6,7 @@
 
 title LearnSphere Data Model
 
-// ---------- Postgres schema "public" - owned by backend, Prisma db push ----------
+// ---------- Postgres schema "public" - owned by backend, Prisma migrate ----------
 
 User [icon: user, color: blue] {
   id string pk
@@ -67,6 +67,8 @@ Video [icon: video, color: blue] {
   hlsMasterPath string
   resolutions json
   metadata json
+  thumbnail string
+  isPreview boolean
 }
 
 VideoTranscodeJob [icon: settings, color: blue] {

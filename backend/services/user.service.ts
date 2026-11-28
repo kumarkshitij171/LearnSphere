@@ -1,4 +1,6 @@
-import { Prisma, PrismaClient } from "@prisma/client";
+import { prisma } from '../utils/prisma';
+import { Prisma } from "@prisma/client";
+import { isDevBypassOtp } from '../utils/devMode';
 import { Iuser } from "../interfaces/user.interface";
 import jwt, { JwtPayload, SignOptions } from 'jsonwebtoken';
 import bcrypt from "bcryptjs";
@@ -10,8 +12,6 @@ interface IactivationToken {
 }
 
 const BCRYPT_PEPPER = process.env.BCRYPT_PEPPER || "";
-
-const prisma = new PrismaClient();
 
 // The code is bound to the token with an HMAC under a server secret. A bcrypt hash inside the JWT
 // (readable by anyone holding it) let the holder brute-force the code offline, past every limit.
@@ -41,10 +41,14 @@ export const verifyToken = async (token: string, otp: string): Promise<boolean> 
     try {
         const decodedToken = jwt.verify(token, process.env.JWT_SECRET!) as JwtPayload;
         const id: string | undefined = decodedToken?.id;
-        if (!id || typeof decodedToken.codeMac !== 'string' || !/^\d{6}$/.test(otp)) return false;
-        const expected = Buffer.from(codeMac(id, otp), 'hex');
-        const presented = Buffer.from(decodedToken.codeMac, 'hex');
-        if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) return false;
+        if (!id || typeof decodedToken.codeMac !== 'string') return false;
+        // the dev bypass skips only the code check: the signed activation token still names the account
+        if (!isDevBypassOtp(otp)) {
+            if (!/^\d{6}$/.test(otp)) return false;
+            const expected = Buffer.from(codeMac(id, otp), 'hex');
+            const presented = Buffer.from(decodedToken.codeMac, 'hex');
+            if (expected.length !== presented.length || !timingSafeEqual(expected, presented)) return false;
+        }
         await prisma.user.update({
             where: { id },
             data: { isVerified: true }
@@ -66,10 +70,8 @@ export const verifyPassword = async (password: string, hash: string): Promise<bo
     return await bcrypt.compare(password + BCRYPT_PEPPER, hash);
 };
 
-
 export const hashToken = (token: string): string =>
     crypto.createHash("sha256").update(token).digest("hex");
-
 
 export const generateAccessToken = (user: Iuser): string => {
     const accessTokenExpiry = process.env.ACCESS_TOKEN_EXPIRY || "5m";

@@ -1,6 +1,7 @@
 // Video upload to adaptive HLS playback (sequence-diagram)
 // Grounded in backend/controllers/videoUpload.controller.ts and
 // video-transcoder/src/{index,services/transcode.service}.ts
+// Playback check: backend/SYSTEM_DESIGN.md §22.3 (free previews, 29 Nov 2026)
 
 title Video Upload - Presign to HLS Playback
 
@@ -26,12 +27,13 @@ Backend > Kafka: publish video.uploaded
 Kafka > Transcoder: consume video.uploaded
 Transcoder > Backend: callback status TRANSCODING
 Transcoder > S3: GET original.mp4
-Transcoder > Transcoder: ffmpeg ladder 240p 480p 720p 1080p
-Transcoder > Transcoder: write master.m3u8 + variant playlists
+Transcoder > Transcoder: ffprobe, then source-aware ladder up to 2160p, never upscaled
+Transcoder > Transcoder: write master.m3u8 + variant playlists + poster.jpg
 Transcoder > S3: upload {videoId}/ segments + playlists
-Transcoder > Backend: callback READY + hlsMasterPath
+Transcoder > Backend: callback READY + hlsMasterPath + duration + resolutions
 Backend > Postgres: Video status READY
-Frontend > Backend: GET /video-upload/{videoId}
+Frontend > Backend: GET /video-upload/{videoId} (logged in)
+Backend > Backend: owner or admin or enrolled or free preview of a published course, else 403
 Backend --> Frontend: metadata + hlsMasterPath
 Frontend > Transcoder: GET /api/video-transcoder/hls/{videoId}/master.m3u8
 Transcoder > S3: stream object with Range support

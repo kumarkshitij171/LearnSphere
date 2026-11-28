@@ -1,10 +1,10 @@
-import { PrismaClient, Prisma, EnrollmentSource } from '@prisma/client';
+import { prisma } from '../utils/prisma';
+import { Prisma, EnrollmentSource } from '@prisma/client';
 import { deleteVideoS3Artifacts } from './s3.service';
 import { removeThumbnail } from './asset.service';
 
-const prisma = new PrismaClient();
-
-const instructorSelect = { id: true, name: true, email: true };
+// Course responses reach any viewer, so the instructor's email never rides along.
+const instructorSelect = { id: true, name: true, avatar: true };
 
 export interface CreateCourseInput {
   title: string;
@@ -28,7 +28,7 @@ const readyLessonCount = { videos: { where: { status: 'READY' as const } } };
 // The first ready lesson's poster is the cover of a course without a thumbnail of its own.
 const firstReadyLesson = {
   where: { status: 'READY' as const },
-  orderBy: { createdAt: 'asc' as const },
+  orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }],
   take: 1,
   select: { id: true },
 };
@@ -83,10 +83,33 @@ export const getCourseById = (courseId: string, opts: { withVideos?: boolean } =
     include: {
       instructor: { select: instructorSelect },
       videos: opts.withVideos
-        ? { orderBy: { createdAt: 'asc' } }
+        ? { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }
         : false,
     },
   });
+
+// Positions are 1-based over a published course's READY lessons in curriculum order, so a locked
+// lesson can be addressed without its id (which is a stream key until playback is protected).
+export const findPublishedLessonAt = async (courseId: string, position: number) => {
+  const [lesson] = await prisma.video.findMany({
+    where: { courseId, status: 'READY', Course: { isPublished: true } },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    skip: position - 1,
+    take: 1,
+    select: { id: true, thumbnail: true, updatedAt: true },
+  });
+  return lesson ?? null;
+};
+
+// Position 1: free to watch for anyone (backend/SYSTEM_DESIGN.md D7), and the course cover's poster.
+export const findFirstReadyLessonId = async (courseId: string) =>
+  (
+    await prisma.video.findFirst({
+      where: { courseId, status: 'READY' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true },
+    })
+  )?.id ?? null;
 
 export const findCourseThumbnail = (courseId: string) =>
   prisma.course.findUnique({ where: { id: courseId }, select: { id: true, thumbnail: true } });

@@ -89,8 +89,8 @@ Recorded because they are the kind of thing that quietly misleads:
 |---|---|
 | Root `CLAUDE.md` says the transcoder serves "a checked-in local HLS sample" | **Stale.** `video-transcoder/src/index.ts` streams from the processed S3 bucket with `Range` support |
 | Root `CLAUDE.md` says the general rate limit is 100 req | It is `RATE_LIMIT_MAX` or **1000** per IP per 15 min (`backend/app.ts:44`) |
-| Backend port | `index.ts` uses `PORT || 5000`; the frontend defaults to `:5001`. Pick one — §9 |
-| Transcoder port | Service defaults to `7000`; `frontend/src/config/env.ts` defaults to `:7070`. Pick one — §9 |
+| Backend port | `5000` everywhere — settled 29 Nov 2026 (§9) |
+| Transcoder port | `7000` everywhere — settled 29 Nov 2026 (§9) |
 | `deploy/lms-deployment.yaml` | Declares `containerPort: 3000` for the backend and 1 replica everywhere. Does not match any service's real port — §8 |
 | `order-service/pom.xml` | Java 17 / Boot 4.1.1 / `com.learnsphere.order_service`, against a design that says Java 21 / Boot 4.0.3 / `com.lms.order_service`. **Decision: align the scaffold to `notification-service`** — Phase 1 of its design |
 
@@ -461,10 +461,10 @@ CORS), `AccessDenied` in a service log (IAM), `NoSuchBucket` (names or region).
 
 ## 9. Open questions
 
-1. **Backend port: `5000` or `5001`?** The service defaults to one and the
+1. ~~**Backend port: `5000` or `5001`?**~~ **Answered 29 Nov 2026: `5000`**, the value every service, sample and env file already used; the frontend fallback was the odd one out and now matches. The service defaults to one and the
    frontend to the other, which works only because both are usually running.
    Pick one and fix `.env.sample`, the README and the manifests together.
-2. **Transcoder port: `7000` or `7070`?** Same shape of problem.
+2. ~~**Transcoder port: `7000` or `7070`?**~~ **Answered 29 Nov 2026: `7000`**, same reasoning. Same shape of problem.
 3. **When does `course-service` get extracted — before or after commerce?**
    §4.2 argues after, and the price is ~150 lines of TypeScript that later get
    ported. If the split is imminent, those phases should start there instead.

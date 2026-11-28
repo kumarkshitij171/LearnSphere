@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { IconTile } from '@/components/ui/icon-tile';
 import { TwoTone } from '@/components/ui/two-tone';
 import { Logo } from '@/components/brand';
-import { ThemeToggleButton } from '@/components/theme-toggle';
+import { PublicHeader } from '@/components/public-header';
 import { Faq } from '@/components/landing/faq';
 import { FeatureVisual, hasFeatureVisual } from '@/components/landing/feature-visual';
 import { ProductFrame } from '@/components/landing/product-frame';
@@ -100,32 +100,12 @@ export default async function LandingPage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="sticky top-0 z-40 border-b border-border bg-background">
-        <nav className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 px-5" aria-label="Main">
-          <Logo />
-          <div className="hidden items-center gap-7 text-sm text-body md:flex">
-            <Link href="/explore" className="transition-colors hover:text-foreground">
-              Courses
-            </Link>
-            {sectionLinks
-              .filter((l) => enabled.has(l.type))
-              .map((l) => (
-                <Link key={l.href} href={l.href} className="transition-colors hover:text-foreground">
-                  {l.label}
-                </Link>
-              ))}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <ThemeToggleButton />
-            <Button variant="ghost" asChild className="hidden sm:inline-flex">
-              <Link href="/login">Log in</Link>
-            </Button>
-            <Button asChild>
-              <Link href="/signup">Get started</Link>
-            </Button>
-          </div>
-        </nav>
-      </header>
+      <PublicHeader
+        links={[
+          { href: '/explore', label: 'Courses' },
+          ...sectionLinks.filter((l) => enabled.has(l.type)).map(({ href, label }) => ({ href, label })),
+        ]}
+      />
 
       <section className="px-5 pb-0 pt-16 sm:pt-24">
         <div className="mx-auto flex max-w-5xl flex-col items-center gap-6 text-center">

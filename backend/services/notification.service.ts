@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { DEV_BYPASS_OTP, isDevMode } from '../utils/devMode';
 import { getKafkaProducer } from './kafka.service';
 
 // The backend sends no email itself: it publishes NotificationMessages that notification-service
@@ -50,6 +51,11 @@ export const publishActivationEmail = async (
   activationUrl: string,
   activationToken: string
 ): Promise<boolean> => {
+  // no real inbox locally: the code goes to the console instead, and DEV_BYPASS_OTP also works
+  if (isDevMode()) {
+    console.info(`[dev] activation email not sent to ${user.email}; code ${activationCode} (or ${DEV_BYPASS_OTP})`);
+    return true;
+  }
   try {
     await publishNotification(activationMessage(user, activationCode, activationUrl, activationToken));
     return true;

@@ -5,7 +5,8 @@ jest.mock('@aws-sdk/s3-request-presigner', () => ({
 import request from 'supertest';
 import { PrismaClient } from '@prisma/client';
 import { mockClient } from 'aws-sdk-client-mock';
-import { DeleteObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { Readable } from 'stream';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { buildTestApp } from '../helpers/testApp';
 import { generateAccessToken } from '../../services/user.service';
@@ -97,7 +98,7 @@ describe('GET /courses/:id (video gating)', () => {
     title: 'C',
     isPublished: true,
     instructorId: 'other',
-    instructor: { id: 'other', name: 'O', email: 'o@x.com' },
+    instructor: { id: 'other', name: 'O', avatar: null },
     videos: [{ id: 'v1', title: 'L1', status: 'READY' }],
   };
 
@@ -200,21 +201,68 @@ describe('GET /courses/:id curriculum and drafts', () => {
     title: 'C',
     instructorId: 'other',
     isPublished: true,
-    instructor: { id: 'other', name: 'O', email: 'o@x.com' },
+    instructor: { id: 'other', name: 'O', avatar: null },
     videos: [
-      { id: 'v1', title: 'Intro', status: 'READY', duration: 120, hlsMasterPath: 'v1/master.m3u8' },
-      { id: 'v2', title: 'Broken', status: 'FAILED', duration: null },
+      { id: 'v1', title: 'Intro', status: 'READY', duration: 120, hlsMasterPath: 'v1/master.m3u8', updatedAt: '2026-11-01T00:00:00.000Z' },
+      { id: 'v2', title: 'Broken', status: 'FAILED', duration: null, updatedAt: '2026-11-01T00:00:00.000Z' },
+      { id: 'v3', title: 'Next', status: 'READY', duration: 60, updatedAt: '2026-11-02T00:00:00.000Z' },
     ],
   };
 
-  it('shows a non-buyer the ready curriculum without ids or stream paths', async () => {
+  it('shows a non-buyer the ready curriculum, with only the free first lesson carrying an id', async () => {
     prisma.course.findUnique.mockResolvedValue(base);
     prisma.enrollment.findUnique.mockResolvedValue(null);
     const res = await request(app).get('/api/v1/courses/c1').set('Cookie', cookie('STUDENT'));
     expect(res.status).toBe(200);
-    expect(res.body.course.curriculum).toEqual([{ title: 'Intro', duration: 120 }]);
+    expect(res.body.course.curriculum).toEqual([
+      { position: 1, title: 'Intro', duration: 120, isPreview: true, videoId: 'v1', thumbnailUrl: `/api/v1/courses/c1/lessons/1/thumbnail?v=${Date.parse('2026-11-01T00:00:00.000Z')}` },
+      { position: 2, title: 'Next', duration: 60, isPreview: false, thumbnailUrl: `/api/v1/courses/c1/lessons/2/thumbnail?v=${Date.parse('2026-11-02T00:00:00.000Z')}` },
+    ]);
     expect(JSON.stringify(res.body)).not.toContain('master.m3u8');
-    expect(JSON.stringify(res.body.course.curriculum)).not.toContain('v1');
+    expect(JSON.stringify(res.body.course.curriculum)).not.toMatch(/"v3"|\/v3\//);
+  });
+
+  it("shows a logged-out viewer the published course with the first lesson's id only (it is free for anyone)", async () => {
+    prisma.course.findUnique.mockResolvedValue(base);
+    const res = await request(app).get('/api/v1/courses/c1');
+    expect(res.status).toBe(200);
+    expect(res.body.course).toMatchObject({ enrolled: false, canAccessVideos: false, videos: [] });
+    expect(res.body.course.curriculum).toHaveLength(2);
+    expect(res.body.course.curriculum[0]).toMatchObject({ position: 1, isPreview: true, videoId: 'v1' });
+    expect(JSON.stringify(res.body)).not.toMatch(/"v2"|"v3"|master\.m3u8/);
+    expect(prisma.enrollment.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('sends a preview id to a logged-in non-buyer, and no other id', async () => {
+    const withPreview = { ...base, price: 499, videos: base.videos.map((v) => (v.id === 'v3' ? { ...v, isPreview: true } : v)) };
+    prisma.course.findUnique.mockResolvedValue(withPreview);
+    prisma.enrollment.findUnique.mockResolvedValue(null);
+    const res = await request(app).get('/api/v1/courses/c1').set('Cookie', cookie('STUDENT'));
+    expect(res.body.course.curriculum.map((c: any) => [c.isPreview, c.videoId])).toEqual([
+      [true, 'v1'],
+      [true, 'v3'],
+    ]);
+    expect(JSON.stringify(res.body)).not.toMatch(/"v2"/);
+  });
+
+  it('badges a preview for a logged-out viewer without its id', async () => {
+    const withPreview = { ...base, price: 499, videos: base.videos.map((v) => (v.id === 'v3' ? { ...v, isPreview: true } : v)) };
+    prisma.course.findUnique.mockResolvedValue(withPreview);
+    const res = await request(app).get('/api/v1/courses/c1');
+    expect(res.body.course.curriculum[1]).toMatchObject({ isPreview: true });
+    expect(res.body.course.curriculum[1].videoId).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toMatch(/"v2"|"v3"/);
+  });
+
+  it('hides a draft from a logged-out viewer', async () => {
+    prisma.course.findUnique.mockResolvedValue({ ...base, isPublished: false });
+    expect((await request(app).get('/api/v1/courses/c1')).status).toBe(404);
+  });
+
+  it('answers 401 to an expired or forged token rather than treating it as anonymous', async () => {
+    prisma.course.findUnique.mockResolvedValue(base);
+    const res = await request(app).get('/api/v1/courses/c1').set('Cookie', 'access_token=not-a-jwt');
+    expect(res.status).toBe(401);
   });
 
   it('hides a draft from students who do not have it', async () => {
@@ -343,5 +391,71 @@ describe('course thumbnail', () => {
   it('answers 404 for an unknown course', async () => {
     prisma.course.findUnique.mockResolvedValue(null);
     expect((await request(app).get('/api/v1/courses/nope/thumbnail')).status).toBe(404);
+  });
+});
+
+describe('instructor email never leaves a course response', () => {
+  const selectsEmail = (call: any) => JSON.stringify(call?.[0]?.include?.instructor ?? {}).includes('email');
+
+  it('GET /courses selects no instructor email', async () => {
+    prisma.course.findMany.mockResolvedValue([]);
+    await request(app).get('/api/v1/courses').set('Cookie', cookie('STUDENT'));
+    expect(prisma.course.findMany.mock.calls.length).toBeGreaterThan(0);
+    expect(prisma.course.findMany.mock.calls.some(selectsEmail)).toBe(false);
+  });
+
+  it('GET /courses/:id selects no instructor email', async () => {
+    prisma.course.findUnique.mockResolvedValue(null);
+    await request(app).get('/api/v1/courses/c1').set('Cookie', cookie('STUDENT'));
+    expect(prisma.course.findUnique.mock.calls.some(selectsEmail)).toBe(false);
+  });
+});
+
+describe('GET /courses/:id/lessons/:position/thumbnail', () => {
+  const s3 = mockClient(S3Client);
+  const uploaded = 'lesson-thumbnails/v1/0b5e7a2c-1d2f-4c3b-9a8e-123456789abc.png';
+  const missing = Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey', $metadata: { httpStatusCode: 404 } });
+  const image = (bytes: string, ContentType: string) => ({ Body: Readable.from([Buffer.from(bytes)]) as any, ContentType });
+  const get = (path: string) => request(app).get(`/api/v1/courses/c1/lessons/${path}`);
+
+  beforeEach(() => s3.reset());
+  afterAll(() => s3.restore());
+
+  it('streams the uploaded thumbnail, immutable-cached when versioned, with no redirect', async () => {
+    prisma.video.findMany.mockResolvedValue([{ id: 'v1', thumbnail: uploaded, updatedAt: new Date() }]);
+    s3.on(GetObjectCommand, { Bucket: 'course-assets', Key: uploaded }).resolves(image('PNGDATA', 'image/png'));
+    const res = await get('2/thumbnail?v=123');
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('image/png');
+    expect(res.headers['cache-control']).toBe('public, max-age=31536000, immutable');
+    expect(res.headers.location).toBeUndefined();
+    expect(res.body.toString()).toBe('PNGDATA');
+    const arg = prisma.video.findMany.mock.calls[0][0];
+    expect(arg.where).toEqual({ courseId: 'c1', status: 'READY', Course: { isPublished: true } });
+    expect(arg.skip).toBe(1);
+  });
+
+  it("falls back to the transcoder's poster, short-cached without a version", async () => {
+    prisma.video.findMany.mockResolvedValue([{ id: 'v1', thumbnail: null, updatedAt: new Date() }]);
+    s3.on(GetObjectCommand, { Bucket: 'processed-video', Key: 'v1/poster.jpg' }).resolves(image('JPG', 'image/jpeg'));
+    const res = await get('1/thumbnail');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('public, max-age=300');
+  });
+
+  it('answers 404 when neither image exists', async () => {
+    prisma.video.findMany.mockResolvedValue([{ id: 'v1', thumbnail: null, updatedAt: new Date() }]);
+    s3.on(GetObjectCommand).rejects(missing);
+    expect((await get('1/thumbnail')).status).toBe(404);
+  });
+
+  it('answers 404 when no ready lesson sits at that position (or the course is a draft)', async () => {
+    prisma.video.findMany.mockResolvedValue([]);
+    expect((await get('9/thumbnail')).status).toBe(404);
+  });
+
+  it.each(['0', '-1', '1.5', 'abc'])('answers 404 for position %p without a query', async (pos) => {
+    expect((await get(`${pos}/thumbnail`)).status).toBe(404);
+    expect(prisma.video.findMany).not.toHaveBeenCalled();
   });
 });

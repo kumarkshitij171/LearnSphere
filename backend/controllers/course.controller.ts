@@ -1,3 +1,4 @@
+import { Readable } from 'stream';
 import { Request, Response, NextFunction } from 'express';
 import { catchAsyncError } from '../middleware/catchAsyncError';
 import ErrorHandler from '../utils/ErrorHandler';
@@ -13,9 +14,13 @@ import {
   listEnrolledCourses,
   countReadyVideos,
   findCourseThumbnail,
+  findPublishedLessonAt,
 } from '../services/course.service';
 import {
   THUMBNAIL_REDIRECT_HEADERS,
+  assetBucket,
+  getImageObject,
+  processedBucket,
   isThumbnailKeyFor,
   presignThumbnailDownload,
   presignThumbnailUpload,
@@ -38,29 +43,80 @@ export const listMine = catchAsyncError(async (req: Request, res: Response) => {
   return res.status(200).json({ success: true, courses });
 });
 
+type LessonRow = {
+  id: string;
+  title: string;
+  duration: number | null;
+  status: string;
+  isPreview?: boolean;
+  updatedAt: Date | string;
+};
+
+// The lesson list every viewer gets; `v` changes when a lesson moves or changes, so an immutable
+// cache never shows the image of whatever used to sit at that position. The only ids in it are the
+// first lesson's (free for anyone, D7) and an instructor-picked preview's for a logged-in viewer:
+// sending an id is what makes a lesson playable.
+const buildCurriculum = (courseId: string, videos: LessonRow[], loggedIn: boolean) =>
+  videos
+    .filter((v) => v.status === 'READY')
+    .map((v, i) => ({
+      position: i + 1,
+      title: v.title,
+      duration: v.duration ?? null,
+      isPreview: i === 0 || !!v.isPreview,
+      ...(i === 0 || (v.isPreview && loggedIn) ? { videoId: v.id } : {}),
+      thumbnailUrl: `/api/v1/courses/${courseId}/lessons/${i + 1}/thumbnail?v=${new Date(v.updatedAt).getTime()}`,
+    }));
+
+// Public (optionalAuth). A lesson id is a stream key, so only owner, admin and enrolled get videos[].
 export const getCourse = catchAsyncError(async (req: Request, res: Response, next: NextFunction) => {
   const { courseId } = req.params;
   const course = await getCourseById(courseId, { withVideos: true });
   if (!course) return next(new ErrorHandler(404, 'Course not found'));
 
-  const userId = req.user!.id;
-  const isOwner = course.instructorId === userId;
-  const isAdmin = req.user!.role === 'ADMIN';
-  const enrolled = isOwner || isAdmin ? true : await isEnrolled(userId, courseId);
+  const userId = req.user?.id;
+  const isOwner = !!userId && course.instructorId === userId;
+  const isAdmin = req.user?.role === 'ADMIN';
+  const enrolled = isOwner || isAdmin ? true : userId ? await isEnrolled(userId, courseId) : false;
   const canAccessVideos = isOwner || isAdmin || enrolled;
   // a draft does not exist for anyone but its instructor, admins and students who already have it
   if (!course.isPublished && !canAccessVideos) return next(new ErrorHandler(404, 'Course not found'));
 
-  // Only surface playable videos to owner/admin/enrolled users. Everyone gets the curriculum —
-  // titles and lengths of the ready lessons, without ids, since an id is enough to build a stream URL.
   const { videos, ...meta } = course as any;
-  const curriculum = (videos as Array<{ title: string; duration: number | null; status: string }>)
-    .filter((v) => v.status === 'READY')
-    .map((v) => ({ title: v.title, duration: v.duration ?? null }));
+  const curriculum = buildCurriculum(courseId, videos as LessonRow[], !!userId);
   return res.status(200).json({
     success: true,
     course: { ...meta, enrolled, canAccessVideos, curriculum, videos: canAccessVideos ? videos : [] },
   });
+});
+
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+
+// Public and id-free: streamed rather than redirected, since a redirect's Location would carry the
+// lesson id. The uploaded thumbnail wins; the transcoder's poster is the fallback.
+export const getLessonThumbnailAt = catchAsyncError(async (req: Request, res: Response, next: NextFunction) => {
+  const position = Number(req.params.position);
+  if (!Number.isInteger(position) || position < 1 || position > 10000) {
+    return next(new ErrorHandler(404, 'No lesson at that position'));
+  }
+  const lesson = await findPublishedLessonAt(req.params.courseId, position);
+  if (!lesson) return next(new ErrorHandler(404, 'No lesson at that position'));
+
+  const object =
+    (isThumbnailKeyFor('lesson', lesson.id, lesson.thumbnail)
+      ? await getImageObject(assetBucket(), lesson.thumbnail)
+      : null) ?? (await getImageObject(processedBucket(), `${lesson.id}/poster.jpg`));
+  if (!object?.Body) return next(new ErrorHandler(404, 'This lesson has no thumbnail'));
+
+  res.set({
+    'Content-Type': object.ContentType || 'image/jpeg',
+    'Cache-Control': req.query.v ? IMMUTABLE : 'public, max-age=300',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    ...(object.ContentLength ? { 'Content-Length': String(object.ContentLength) } : {}),
+  });
+  const body = object.Body as Readable;
+  body.on('error', () => res.destroy());
+  body.pipe(res);
 });
 
 export const updateCourse = catchAsyncError(async (req: Request, res: Response, next: NextFunction) => {

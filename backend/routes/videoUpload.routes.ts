@@ -14,7 +14,7 @@ import {
   confirmLessonThumbnail,
   deleteLessonThumbnail,
 } from '../controllers/videoUpload.controller';
-import { authorizedRoles, isAuthenticated } from '../middleware/auth';
+import { authorizedRoles, isAuthenticated, optionalAuth } from '../middleware/auth';
 import { requireCourseOwner } from '../middleware/ownership';
 import { transcoderApiKeyAuth } from '../middleware/transcoderAuth';
 import {
@@ -84,9 +84,10 @@ router.put(
 );
 router.delete('/:videoId/thumbnail', isAuthenticated, authorizedRoles('INSTRUCTOR'), deleteLessonThumbnail);
 
+// optionalAuth: the first lesson of a published course plays logged out (SYSTEM_DESIGN.md D7)
 router.get(
   '/:videoId',
-  isAuthenticated,
+  optionalAuth,
   getVideo
 );
 

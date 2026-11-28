@@ -1,10 +1,9 @@
-import { PrismaClient } from '@prisma/client';
+
+import { prisma } from '../utils/prisma';
 import { publishVideoUploaded } from './kafka.service';
 import { deleteS3Prefix, deleteVideoS3Artifacts } from './s3.service';
 import { removeThumbnail } from './asset.service';
 import type { RenditionReport, TranscodeErrorCode } from '../utils/validation';
-
-const prisma = new PrismaClient();
 
 export interface CreateVideoInput {
   videoId: string;
@@ -93,7 +92,10 @@ export const markVideoProcessed = async (input: MarkProcessedInput) => {
 export const getVideoById = async (videoId: string) => {
   return prisma.video.findUnique({
     where: { id: videoId },
-    include: { user: { select: { id: true, name: true, email: true } } },
+    include: {
+      user: { select: { id: true, name: true, email: true } },
+      Course: { select: { id: true, isPublished: true, price: true } },
+    },
   });
 };
 
@@ -108,6 +110,39 @@ export interface UpdateVideoInput {
 
 export const updateVideoRecord = async (videoId: string, data: UpdateVideoInput) =>
   prisma.video.update({ where: { id: videoId }, data });
+
+export const MAX_PREVIEWS_PER_COURSE = 2;
+
+// Edit a lesson and its preview flag together. Turning a preview on locks the course row first, so
+// two concurrent toggles cannot both pass the count. A failed lesson does not use up the cap, and
+// neither does the first lesson, which is always free (SYSTEM_DESIGN.md D8).
+export const updateLessonWithPreview = (
+  videoId: string,
+  courseId: string,
+  data: UpdateVideoInput,
+  isPreview: boolean
+) =>
+  prisma.$transaction(async (tx) => {
+    if (isPreview) {
+      await tx.$queryRaw`SELECT id FROM "Course" WHERE id = ${courseId} FOR UPDATE`;
+      const first = await tx.video.findFirst({
+        where: { courseId, status: 'READY' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true },
+      });
+      const others = await tx.video.count({
+        where: {
+          courseId,
+          isPreview: true,
+          status: { not: 'FAILED' },
+          id: { notIn: [videoId, ...(first ? [first.id] : [])] },
+        },
+      });
+      if (others >= MAX_PREVIEWS_PER_COURSE) return { ok: false as const, reason: 'PREVIEW_LIMIT' as const };
+    }
+    const video = await tx.video.update({ where: { id: videoId }, data: { ...data, isPreview } });
+    return { ok: true as const, video };
+  });
 
 // Removes transcode jobs + the video row, then best-effort deletes its S3 artifacts and thumbnail.
 export const deleteVideoRecord = async (videoId: string) => {

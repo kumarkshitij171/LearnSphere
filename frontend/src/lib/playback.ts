@@ -27,3 +27,8 @@ export function courseThumbnailUrl(courseId: string, key: string): string {
 export function lessonThumbnailUrl(videoId: string, key: string): string {
   return `${env.apiBaseUrl.replace(/\/$/, '')}${endpoints.videos.thumbnail(videoId)}?v=${encodeURIComponent(key)}`;
 }
+
+// Curriculum thumbnails arrive as backend paths without a lesson id.
+export function apiAssetUrl(path: string): string {
+  return `${env.apiBaseUrl.replace(/\/$/, '')}${path}`;
+}

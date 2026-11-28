@@ -169,6 +169,19 @@ export const deleteS3Object = async (bucket: string, key: string): Promise<void>
 };
 
 /** Whether an object is in the bucket — a retry needs the original upload to still be there. */
+// Size in bytes, or null when the object is missing.
+export const s3ObjectSize = async (bucket: string, key: string): Promise<number | null> => {
+  try {
+    const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    return head.ContentLength ?? 0;
+  } catch (error: any) {
+    if (error?.$metadata?.httpStatusCode === 404 || error?.name === 'NotFound' || error?.name === 'NoSuchKey') return null;
+    throw error;
+  }
+};
+
+export const rawVideoKey = (videoId: string) => `${videoId}/original.mp4`;
+
 export const s3ObjectExists = async (bucket: string, key: string): Promise<boolean> => {
   try {
     await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
@@ -202,7 +215,9 @@ export const deleteVideoS3Artifacts = async (
   const rawBucket = process.env.S3_RAW_VIDEO_BUCKET;
   const processedBucket = process.env.S3_PROCESSED_VIDEO_BUCKET || 'processed-video';
   const tasks: Promise<void>[] = [];
-  if (rawBucket && originalKey) tasks.push(deleteS3Object(rawBucket, originalKey));
+  // only the lesson's own upload: a stored key naming any other object is never deleted through it
+  if (rawBucket && originalKey === rawVideoKey(videoId)) tasks.push(deleteS3Object(rawBucket, originalKey));
+  else if (originalKey) console.warn(`[S3] Not deleting ${originalKey}: it is not ${rawVideoKey(videoId)}`);
   // Transcoder uploads HLS under `{videoId}/` in the processed bucket.
   if (processedBucket) tasks.push(deleteS3Prefix(processedBucket, `${videoId}/`));
 

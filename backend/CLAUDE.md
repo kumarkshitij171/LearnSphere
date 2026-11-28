@@ -1,6 +1,6 @@
 # CLAUDE.md — backend
 
-Express + TypeScript REST API. Port `5000` (falls back to `5001`). Read the root
+Express + TypeScript REST API. Port `5000`. Read the root
 `CLAUDE.md` alongside this file — in particular **Ways of Working**: HLD and LLD
 are discussed and agreed before implementation, and implementation lands in
 numbered phases.
@@ -21,6 +21,14 @@ in `package.json` but is an empty string; don't call it.
 
 Prisma: `prisma migrate` (baseline `0_init`, 28 Oct 2026): `npm run db:migrate -- --name <change>` creates a migration locally; `npm run db:migrate:deploy` applies them in CI and production; `npm run db:migrate:status` checks. Every schema change ships as a migration file, additive first (nullable column,
 backfill, then enforce — DATABASE_DESIGN.md §8.2). `npx prisma generate` after any model edit.
+
+## Database client
+
+**One `PrismaClient` per process**: `import { prisma } from '../utils/prisma'`. Never `new PrismaClient()`
+anywhere else — each one opens its own pool (`num_cpus × 2 + 1`), and eight of them could exceed
+Postgres's `max_connections` (measured after the fix: one pool of 20 instead). `index.ts` awaits
+`connectDB()` and exits if Postgres is unreachable; shutdown calls `disconnectDB()`. Type-only imports
+(`Prisma`, enums) from `@prisma/client` are fine.
 
 ## Layering
 
@@ -49,10 +57,19 @@ Any new protected route gets all three for free — do not hand-roll token reads
 - Role gating via `authorizedRoles('user', ...)`; `role` lives on the `User`
   model and is embedded in the JWT
 - Ownership checks in `middleware/ownership.ts`
+- **Public routes** use `optionalAuth` (same three token sources): no token is anonymous
+  (`req.user` undefined), a bad or expired token is **401**, never silently anonymous —
+  the frontend refreshes on it. `GET /courses/:courseId` is one; handle `req.user` being
+  undefined in anything it reaches
 - Signup is OTP/email based: register → OTP email (published to Kafka by
   `services/notification.service.ts`, delivered by notification-service) → `verify` →
   `isVerified=true`. The backend sends no email itself. The verify step accepts its token
   via `X-Verification-Token` / `X-Token` header, query string, or cookie.
+- **Development mode** (`NODE_ENV === 'development'`, nothing looser): `publishActivationEmail` sends
+  nothing and logs the code instead, and `verifyToken` accepts **`526829`** in place of the account's
+  real code — the signed activation token is still required, so the bypass skips only the
+  code check. All of it is in `utils/devMode.ts`; tests pin that `test`/`production`/unset refuse it.
+  Never widen the gate to `!== 'production'`.
 - The refresh cookie is scoped to `path: /api/v1/users/refresh-token`
 - Rate limiting is layered: 5-req/15-min on `/users/login` and `/users/register`,
   a general `RATE_LIMIT_MAX` (default 1000) per 15 min on all of `/api/v1`
@@ -156,6 +173,31 @@ announcement) is one JSON document. **Contract and seed in git, live versions in
   `admin.routes` and is ADMIN only.
 - Display toggles are **never** security: hiding the Buy button does not stop a purchase.
 
+## Public course pages (`SYSTEM_DESIGN.md` Part V — Phases 0, 1, 3 built)
+
+- **A lesson id is a stream key** until playback is protected: the transcoder serves
+  `hls/{videoId}/…` with no check. So a viewer without access (anonymous included) gets
+  `curriculum[]` = `{ position, title, duration, thumbnailUrl }` and `videos: []` — never an id.
+- `instructorSelect` is `{ id, name, avatar }`. Never add `email` back; a test checks it.
+- `GET /courses/:courseId/lessons/:position/thumbnail` is public and id-free: `position` is
+  1-based over READY lessons ordered `createdAt, id` (`findPublishedLessonAt`), drafts 404.
+  It **streams** the uploaded thumbnail (asset bucket), else `{videoId}/poster.jpg` from
+  `S3_PROCESSED_VIDEO_BUCKET` — never a redirect, whose `Location` would carry the id.
+  `?v=<updatedAt>` makes it immutable-cacheable; a shifted position is a new URL.
+- **Free previews:** `Video.isPreview`. Set through `PATCH /video-upload/:videoId { isPreview }`
+  (owner/admin; paid courses only → else 400). The cap (`MAX_PREVIEWS_PER_COURSE` = 2) is checked in
+  `updateLessonWithPreview`: one transaction, `SELECT … FROM "Course" … FOR UPDATE` first, then the count
+  — keep the lock, it is what stops two concurrent toggles both passing (verified against Postgres).
+  A `FAILED` lesson does not count. Over the cap → 409 `{ code: 'PREVIEW_LIMIT' }`.
+- Playback (`GET /video-upload/:videoId`) allows `owner || admin || enrolled || (isPreview && course
+  published)`, behind `isAuthenticated`. `curriculum[].videoId` is sent only for a preview and only to a
+  logged-in viewer — never to anonymous.
+- **The first lesson is free for anyone** (`SYSTEM_DESIGN.md` D7): `curriculum[0]` always carries
+  `isPreview: true` and its `videoId`, logged out included, and `GET /video-upload/:videoId` runs
+  `optionalAuth` so position 1 of a published course plays without a login (anything else logged out →
+  401). "First" = first READY lesson by `createdAt, id` (`findFirstReadyLessonId`) — the same lesson
+  `coverVideoId` names. It never counts toward the 2-preview cap (D8).
+
 ## Video upload endpoints
 
 `routes/videoUpload.routes.ts` / `controllers/videoUpload.controller.ts`:
@@ -173,7 +215,14 @@ announcement) is one JSON document. **Contract and seed in git, live versions in
    not rejected**, when malformed: a 4xx is final to the transcoder, so it must
    never cost a video its `READY`. An unknown video answers `404`, which tells the
    transcoder to stop reporting (a 500 would have Kafka redeliver the job forever)
-4. `GET /api/v1/video-upload/:videoId` — metadata / playback URL
+4. `GET /api/v1/video-upload/:videoId` — metadata / playback URL (`optionalAuth`: lesson 1 is public)
+
+**The confirm step never trusts a client key.** A lesson's source is always `{videoId}/original.mp4`
+(`rawVideoKey`), the only key presign signs; `originalKey` / `originalS3Path` in the body are ignored.
+Confirm requires a UUID `videoId` and checks the upload with `HeadObject`: missing → 400, over 5 GB →
+deleted + 400. Deleting a lesson deletes a raw object only if it is that lesson's own key. Presign signs
+only `video/*` content types. (Found 29 Nov 2026: a client key let any instructor delete another
+instructor's upload — proven on local infra, then fixed.)
 
 `services/sqs.service.ts` exists and unwraps the SNS-style envelope LocalStack
 adds, but `startSQSConsumer` is **never invoked** — it is reference for a planned
@@ -189,8 +238,8 @@ Jest + ts-jest under `tests/`, config in `jest.config.js` / `tsconfig.test.json`
 - AWS SDK v3 via `aws-sdk-client-mock`; `kafkajs` and `services/notification.service` via `jest.mock`
 - Integration tests hit real routes through `tests/helpers/testApp.ts`, which
   builds the app **without the rate limiter**
-- Current coverage: auth (service/middleware/routes), courses, admin,
-  instructor requests, s3, kafka, sqs, video, internal catalogue route, money
+- Current coverage: auth (service/middleware/routes, `optionalAuth`), courses (incl. public read, position thumbnails, preview ids), admin,
+  instructor requests, s3, kafka, sqs, video (incl. preview cap and playback check), internal catalogue route, money
 - **Run `npx prisma generate` before `npm test`.** Without it `@prisma/client` ships
   stub types and every suite importing a route fails to *compile* — it looks like a
   broken test suite and is not one.

@@ -33,7 +33,18 @@ function topQuality(video: CourseVideo): string {
   return short >= 2160 ? '4K' : `${short}p`;
 }
 
-export function LessonRow({ video, index, actions }: { video: CourseVideo; index: number; actions: LessonActions }) {
+export function LessonRow({
+  video,
+  index,
+  actions,
+  alwaysFree = false,
+}: {
+  video: CourseVideo;
+  index: number;
+  actions: LessonActions;
+  /** the course's first ready lesson: free for everyone, automatically */
+  alwaysFree?: boolean;
+}) {
   const ready = video.status === 'READY';
   const failed = video.status === 'FAILED';
   const processing = isProcessing(video);
@@ -96,7 +107,8 @@ export function LessonRow({ video, index, actions }: { video: CourseVideo; index
         )}
       </div>
 
-      <div className="hidden shrink-0 sm:block">
+      <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
+        {video.isPreview || alwaysFree ? <Badge tone="primary">Free preview</Badge> : null}
         {ready ? (
           <Badge tone="success" dot>Ready</Badge>
         ) : failed ? (
@@ -132,7 +144,7 @@ export function LessonRow({ video, index, actions }: { video: CourseVideo; index
           </DropdownMenuTrigger>
           <DropdownMenuContent>
             <DropdownMenuItem onSelect={() => actions.onEdit(video)}>
-              <Pencil /> Edit title and description
+              <Pencil /> Edit lesson
             </DropdownMenuItem>
             {actions.onReplace ? (
               <DropdownMenuItem onSelect={() => actions.onReplace?.(video)}>

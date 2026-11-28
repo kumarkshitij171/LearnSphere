@@ -11,10 +11,11 @@ export type {
   VerifyPayload,
 } from './users.service';
 
-export { coursesApi } from './courses.service';
+export { coursesApi, MAX_PREVIEWS } from './courses.service';
 export type {
   CourseSummary,
   CourseDetail,
+  CurriculumEntry,
   CourseVideo,
   LessonErrorCode,
   CreateCoursePayload,

@@ -1,9 +1,8 @@
+import { prisma } from '../utils/prisma';
 import { Request, Response, NextFunction } from 'express';
-import { PrismaClient } from '@prisma/client';
+
 import { catchAsyncError } from './catchAsyncError';
 import ErrorHandler from '../utils/ErrorHandler';
-
-const prisma = new PrismaClient();
 
 // Allows the course's instructor (or any admin) through; attaches req.course.
 export const requireCourseOwner = catchAsyncError(

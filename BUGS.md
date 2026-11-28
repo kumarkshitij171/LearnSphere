@@ -1,0 +1,139 @@
+# LearnSphere — Bug sheet
+
+**The live list of known defects.** `todo.md` tracks what to *build*; this file tracks what is
+*wrong*. A design gap that is already a phase in a `SYSTEM_DESIGN.md` (protected playback, a CDN)
+is roadmap, not a bug — it appears here only when it is currently exploitable or currently wrong.
+
+## How to use this file
+
+- **Found a bug?** Add a row to *Open* with the next free id (`B-NNN`, never reused), today's date
+  and where it was seen. One line in the table; detail goes in the section below it.
+- **Fixed one?** Delete its row and its detail section. The sheet lists only what is still wrong;
+  the fix itself is recorded in the commit that makes it (`fix: … (B-NNN)`).
+- **Severity:** `critical` money, data loss or security exposure in production paths ·
+  `high` a user-visible feature is broken or unsafe · `medium` wrong but with a workaround ·
+  `low` cosmetic, noise, or dev-environment only.
+- **Status:** `open` · `investigating` · `fix-ready` (written, not verified) · `deferred` (decided,
+  with the reason and the trigger written down).
+
+---
+
+## Open
+
+| ID | Severity | Area | Summary | Found | Status |
+|---|---|---|---|---|---|
+| B-002 | high | transcoder · security | HLS is served by video id with no entitlement check; anyone holding an id can stream | known since design | deferred |
+| B-003 | medium | frontend · commerce | Buy panel gives up polling after ~6 min, before the sweeper can settle the order; once showed a stuck "Buy now" spinner | 2026-11-03 | open |
+| B-006 | medium | deploy | `deploy/lms-deployment.yaml` declares `containerPort: 3000` for the backend, one replica everywhere, no `order-service` | known since design | open |
+| B-007 | medium | frontend · upload | Upload has no progress on the direct PUT and polling has no honest terminal message | known since design | open |
+| B-008 | medium | frontend · playback | `masterPlaylistUrl` returns a URL for a video that has no `hlsMasterPath`, turning a UI state into a player 404 | known since design | open |
+| B-009 | medium | backend · data | Deleting a course with paid enrolments orphans receipts; there is no soft-delete policy | known since design | open |
+| B-010 | medium | data · privacy | User deletion / erasure spans Postgres, Mongo and order history; nothing implements it | known since design | open |
+| B-011 | low | backend · perf | Lesson thumbnails are served at upload size (a 2.2 MB image on every course page) | 2026-11-12 | deferred |
+| B-012 | low | backend · data | `VideoTranscodeJob` is never written; `User.courses` is a legacy column nothing should read | known since design | open |
+| B-013 | medium | dev env | LocalStack keeps no data across restarts, so DB rows point at S3 objects that no longer exist — a `READY` lesson's playlist 404s and an enrolled student gets a broken player | 2026-11-29 | open |
+| B-014 | low | backend · transcoder | `TimeoutNegativeWarning` at startup from kafkajs (`throttledUntil = -1` → `setTimeout(-Date.now())`); Node clamps to 1 ms | 2026-11-29 | deferred |
+| B-015 | low | backend | `Topic creation errors` logged by kafkajs on every startup when the topic already exists | 2026-11-29 | open |
+| B-016 | medium | backend + frontend · auth | Signup names must match `/^[a-zA-Z\s]+$/` — rejects O'Brien, Jean-Luc, José and every Devanagari name | 2026-11-29 | open |
+| B-017 | medium | frontend · auth | OTP auto-submit never fires when the code is typed: `!joined.includes('')` is always false | 2026-11-29 | open |
+| B-018 | low | order-service · notifications | Receipts go out on `EMAIL` only, but the in-app inbox's empty state says "Receipts … appear here" | 2026-11-29 | open |
+| B-019 | low | order-service | A new order for a course with a live unpaid order returns that order even when a different provider was asked for — the switch is silently dropped | 2026-11-29 | open |
+| B-020 | low | backend · admin | Admin "Live courses" counts published courses with no ready lesson (8), which the catalogue hides (students see 5) | 2026-11-29 | open |
+| B-021 | low | notification-service · ops | Aggregate `/actuator/health` is `DOWN` whenever SMTP is unset (mail health check); readiness/liveness stay UP | 2026-11-29 | open |
+| B-022 | low | frontend · studio | Studio course header squeezes the title into a ~117 px column at ~865 px wide (cover │ title │ actions), wrapping it to 4 lines | 2026-11-29 | open |
+| B-025 | medium | backend · security | Legacy `POST /video-upload/generate-presigned-url` is still mounted: any instructor can upload any file type, any size, any name into the raw bucket under `uploads/{userId}/`, unrelated to a course and never cleaned up | 2026-11-29 | open |
+| B-026 | low | backend · security | Presigned upload URLs live 1 hour (`PRESIGNED_URL_EXPIRY=3600`); an upload URL can re-PUT the same key until then, after confirm too | 2026-11-29 | open |
+| B-027 | medium | backend · security | `express.json({ limit: '50mb' })` applies to every route, so any endpoint (login included) parses a 50 MB body before validation | 2026-11-29 | open |
+| B-028 | medium | backend · perf | List queries have no `take`: catalogue and instructor lists (`course.service.ts`), admin users (`admin.service.ts:32`), instructor requests (`instructorRequest.service.ts:23`) return every row | 2026-11-29 | open |
+| B-029 | low | backend · ops | No logger: winston is a dependency nothing imports, and 43 `console.*` calls do the logging, while `CLAUDE.md` says "Logging via winston" | 2026-11-29 | open |
+
+### Detail
+
+**B-002 — unprotected HLS.** `video-transcoder/src/index.ts` streams `hls/{videoId}/…` to anyone.
+Every id-hiding rule in the backend exists because of this. *Deferred to* transcoder Phase 4
+(CloudFront + signed URLs); its entitlement check is written down in `backend/SYSTEM_DESIGN.md` §21.3.
+*Trigger to pull it forward:* any lesson id found leaking. (The first lesson's id is public by design since 29 Nov — `backend/SYSTEM_DESIGN.md` D7.)
+
+**B-003 — buy panel slow path.** `frontend/src/components/buy-course.tsx`: `CONFIRM_SLOW_BUDGET_MS`
+is 5 min, the sweeper settles a webhook-less order after ~10 min. Seen in the Razorpay test-mode run
+(`todo.md` P0 Phase 4). *Fix:* keep the "still waiting — you can leave this page" state indefinitely
+and reconcile on next visit; find the path that left the spinner on.
+
+**B-006 — manifests.** Ports are settled (backend `5000`, transcoder `7000`); `deploy/lms-deployment.yaml` still says `3000` for the backend and has no `order-service`.
+
+**B-013 — LocalStack amnesia.** Seen this session: every existing lesson's poster 404'd after a
+restart. *Fix options:* enable LocalStack persistence in `docker-compose.yml`, or a `make reseed`
+that marks orphaned `Video` rows `FAILED`.
+
+**B-025 — legacy presign route.** `routes/videoUpload.routes.ts` `/generate-presigned-url` →
+`generatePresignedURL` signs a PUT for `uploads/{userId}/{uuid}-{fileName}` with the client's own
+`contentType`, no course check, no confirm step and no size check. Nothing in the frontend calls it.
+`backend/SYSTEM_DESIGN.md` backend Phase 4 already plans to delete it. *Fix:* unmount the route (keep or
+delete the function — the user's call, since unused reference code is kept by default).
+
+**B-026 — long-lived upload URLs.** *Fix:* `PRESIGNED_URL_EXPIRY=900` (15 minutes is plenty to start a
+PUT; S3 checks expiry at the start of the request, so a slow large upload still finishes).
+
+**B-016 — ASCII-only names.** `backend/utils/validation.ts:10` and `frontend/src/app/signup/page.tsx:92`.
+For an INR-first product this refuses most real names. *Fix:* `^[\p{L}\p{M}][\p{L}\p{M}' .-]*$` with the
+`u` flag on both sides, plus a length cap; keep the two rules in one shared constant.
+
+**B-017 — OTP auto-submit is dead.** `frontend/src/components/ui/otp-input.tsx:49`:
+`String.prototype.includes('')` is always `true`. Typed codes need a click on "Verify & continue"; only
+paste auto-submits. *Fix:* check the digits array instead (`next.every(Boolean)` / `/^\d{6}$/`), add a
+Vitest for it. Affects signup and `/verify`.
+
+**B-018 — receipts not in the inbox.** `order-service/.../NotificationPublisher.java:73` sends
+`List.of("EMAIL")`, although `seed-templates/order-receipt.in_app.json` already exists. *Fix:* add
+`IN_APP` to the channel list (and the same for refund/payment-failed), or change the empty-state copy.
+
+
+
+**B-019 — provider switch dropped.** `uq_order_active` returns the live order (`order-service/SYSTEM_DESIGN.md`
+case b) without comparing providers. Reproduced: an abandoned Razorpay checkout, then a MOCK request →
+200 with the Razorpay order. *Fix:* if the provider differs, cancel the live order and create a new one
+(or 409 with the live order so the client can choose).
+
+**B-021 — health DOWN without SMTP.** Any probe pointed at `/actuator/health` (instead of the
+readiness group) would restart a healthy pod. *Fix:* `management.health.mail.enabled=false`, or keep
+mail out of the readiness group explicitly and document the probe paths.
+
+**B-014 — kafkajs timer.** `node_modules/kafkajs/src/network/requestQueue/index.js:312`. Upstream bug,
+harmless (the timer fires after 1 ms). *Trigger:* a kafkajs release that fixes it, or the warning
+masking a real one.
+
+**B-027 — 50 MB JSON on every route.** `backend/app.ts:100`. With `RATE_LIMIT_MAX` at 1000 per 15 min,
+one IP can push about 50 GB of JSON through parsing per window. *Fix:* a small global limit (e.g.
+`100kb`) and a larger one only on the route that needs it (UI-config publish, if any).
+
+**B-028 — unbounded lists.** Fine at today's row counts. It becomes the first hot spot at the
+`ARCHITECTURE.md` §6.4 catalogue target (1k req/s). *Fix:* server-capped `take` + stable `orderBy`
+(`createdAt, id`) + cursor, with the frontend paging; the indexes are in `DATABASE_DESIGN.md` §3.3.
+
+**B-029 — no backend logger.** Found writing `REVIEW.md` (§9.4). *Fix:* `backend/utils/logger.ts`
+(winston, like `video-transcoder/src/utils/logger.ts`), then replace `console.*` and correct the
+`CLAUDE.md` line, or correct the line alone if winston is dropped.
+
+---
+
+## End-to-end runs
+
+**29 Nov 2026 — full local run, every service up** (backend, frontend, transcoder, order-service,
+notification-service; Postgres, Redis, Kafka, LocalStack, Mongo). Found B-013 impact, B-016 – B-022.
+
+| Flow | Result |
+|---|---|
+| Signup → OTP (from Kafka) → verify → dashboard | pass — B-016, B-017 |
+| Explore → public course page → free preview plays | pass |
+| Buy (MOCK): order → signed webhook → `PAID` 76 ms → `order.paid` → enrolment 1.1 s | pass |
+| Owned course: locked lesson plays; preview progress carried over | pass |
+| Receipt published → notification-service | pass for EMAIL (SMTP now configured); not in inbox — B-018 |
+| Purchases page | pass |
+| Admin full refund → `order.refunded` → enrolment revoked | pass |
+| Re-buy after refund → access re-granted, new `orderId` | pass |
+| Free course → order `PAID` at 0, provider `NONE` → enrolled | pass |
+| Instructor: create paid course in Studio → upload via the Studio dialog → transcode → Ready without reload → publish | pass — B-022 |
+| New course public logged out, thumbnail streams | pass |
+| Razorpay checkout opens (test keys); cancelling returns to Buy now | pass — payment itself last verified 3 Nov |
+| Admin console, UI-config editor | pass — B-020 |
+| Playback of lessons uploaded before the LocalStack restart | **fail** — B-013 |

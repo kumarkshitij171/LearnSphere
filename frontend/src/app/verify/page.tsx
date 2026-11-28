@@ -8,14 +8,16 @@ import { OtpInput } from '@/components/ui/otp-input';
 import { AuthShell } from '@/components/auth-shell';
 import { Loader2, MailCheck, AlertCircle } from 'lucide-react';
 import { usersApi, getApiErrorMessage } from '@/lib/api';
+import { isSubmittableOtp } from '@/lib/otp';
+import { safeNextPath } from '@/lib/next-path';
 
 function VerifyContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  // The activation email links to /verify?otp=XXXX&token=YYYY
+  // The activation email links to /verify?otp=XXXXXX&token=YYYY (a 6-digit code)
   const tokenFromUrl = (searchParams.get('token') || '').trim();
-  const otpFromUrl = (searchParams.get('otp') || '').replace(/\D/g, '').slice(0, 4);
+  const otpFromUrl = (searchParams.get('otp') || '').replace(/\D/g, '').slice(0, 6);
   const email = (searchParams.get('email') || '').trim();
 
   const [otp, setOtp] = useState(otpFromUrl);
@@ -27,7 +29,7 @@ function VerifyContent() {
 
   const verify = async (code: string) => {
     setError(null);
-    if (!/^\d{6}$/.test(code)) {
+    if (!isSubmittableOtp(code)) {
       setError('Enter the 6-digit code from your email.');
       return;
     }
@@ -37,7 +39,7 @@ function VerifyContent() {
       await usersApi.verify(
         tokenFromUrl ? { otp: code, token: tokenFromUrl } : { otp: code }
       );
-      router.push('/dashboard');
+      router.push(safeNextPath(searchParams.get('next')));
     } catch (err) {
       console.error('Verify error:', err);
       setError(

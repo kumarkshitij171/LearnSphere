@@ -9,7 +9,9 @@ import { Label } from '@/components/ui/label';
 import { OtpInput } from '@/components/ui/otp-input';
 import { AuthShell } from '@/components/auth-shell';
 import { useGuestOnly } from '@/hooks/useGuestOnly';
+import { nextFromLocation, useNextPath, withNext } from '@/lib/next-path';
 import { usersApi, getApiErrorMessage } from '@/lib/api';
+import { isSubmittableOtp } from '@/lib/otp';
 import {
   Loader2,
   User,
@@ -42,6 +44,7 @@ type Step = 'register' | 'verify';
 export default function SignupPage() {
   const router = useRouter();
   const checkingSession = useGuestOnly();
+  const next = useNextPath();
   const [step, setStep] = useState<Step>('register');
 
   const [formData, setFormData] = useState({
@@ -145,7 +148,7 @@ export default function SignupPage() {
   const handleVerify = async (code?: string) => {
     const value = code ?? otp;
     setOtpError(null);
-    if (!/^\d{6}$/.test(value)) {
+    if (!isSubmittableOtp(value)) {
       setOtpError('Enter the 6-digit code from your email.');
       return;
     }
@@ -154,7 +157,7 @@ export default function SignupPage() {
     try {
       // Token travels via the httpOnly cookie set at registration (withCredentials).
       await usersApi.verify({ otp: value });
-      router.push('/dashboard');
+      router.push(nextFromLocation());
     } catch (error) {
       console.error('Verify error:', error);
       setOtpError(
@@ -279,7 +282,7 @@ export default function SignupPage() {
         <p className="text-muted-foreground">
           Already have an account?{' '}
           <Link
-            href="/login"
+            href={withNext('/login', next)}
             className="font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
           >
             Sign in

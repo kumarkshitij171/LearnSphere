@@ -19,6 +19,8 @@ export type ThumbnailOwner = 'course' | 'lesson';
 const FOLDERS: Record<ThumbnailOwner, string> = { course: 'course-thumbnails', lesson: 'lesson-thumbnails' };
 const FILE_NAME = /^[0-9a-f-]{36}\.(jpg|png|webp)$/;
 
+export const processedBucket = () => process.env.S3_PROCESSED_VIDEO_BUCKET || 'processed-video';
+
 export const assetBucket = () => process.env.S3_ASSET_BUCKET || 'course-assets';
 
 const prefixFor = (owner: ThumbnailOwner, ownerId: string) => `${FOLDERS[owner]}/${ownerId}/`;
@@ -84,6 +86,16 @@ export const presignThumbnailDownload = (key: string) =>
   getSignedUrl(s3Client, new GetObjectCommand({ Bucket: assetBucket(), Key: key }), {
     expiresIn: THUMBNAIL_URL_TTL_SECONDS,
   });
+
+// Null when the object is missing, so the caller can fall back or answer 404.
+export const getImageObject = async (bucket: string, key: string) => {
+  try {
+    return await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+  } catch (error: any) {
+    if (error?.$metadata?.httpStatusCode === 404 || error?.name === 'NoSuchKey' || error?.name === 'NotFound') return null;
+    throw error;
+  }
+};
 
 // Best-effort: an orphaned image costs a few KB, a failed delete must never fail the caller.
 export const removeThumbnail = async (owner: ThumbnailOwner, ownerId: string, key: string | null | undefined) => {

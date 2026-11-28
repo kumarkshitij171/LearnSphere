@@ -11,6 +11,7 @@ needs updating.
 | `DATABASE_DESIGN.md` | data ownership, schema boundaries, money, indexes, migrations, retention |
 | `<service>/SYSTEM_DESIGN.md` | per-service HLD, LLD and phase plan |
 | `docs/diagrams/` | diagram-as-code, rendered in the Eraser workspace **LearnSphere - System Architecture** |
+| `BUGS.md` | known defects — open and fixed. This file is what to build; that one is what is wrong |
 
 The original pre-rewrite brain-dump is archived at
 `video-transcoder/docs/archive/original-todo.md`. It describes a design that was
@@ -27,13 +28,13 @@ worth more than an optimistic tick.
 
 | Service | State |
 |---|---|
-| `frontend/` | **Working.** Auth, catalogue, admin, course management, upload component, HLS playback |
-| `backend/` | **Working.** Auth + RBAC + catalogue + video intake + internal API. Commerce Phase 0 shipped |
+| `frontend/` | **Working.** Auth, catalogue, admin, course management, upload component, HLS playback; course page public (29 Nov 2026) |
+| `backend/` | **Working.** Auth + RBAC + catalogue + video intake + internal API. Commerce Phase 0 shipped; public course read + id-free lesson thumbnails |
 | `video-transcoder/` | **Working.** Phases 1, 2, 3a done: Kafka → probe → source-aware HLS ladder (up to 4K, never upscaled, portrait kept) + poster → S3 → callback; serves HLS from S3 |
-| `notification-service/` | Phase 1 **compiles** (two fixes); Phase 1b seeding done. Never run against Mongo/Kafka |
-| `order-service/` | **Phases 1–6 written + unit-tested (48/48); not yet built with Maven** — needs network + Docker |
+| `notification-service/` | **Phases 0–5 built** (email, FCM push, Twilio SMS, retry topics + DLQ + replay, Redis rate limits, metrics, seeding); the only email sender. Critical-message availability (§14) designed, not built |
+| `order-service/` | **Phases 1–6 built and verified on local infra** (mock end to end; Razorpay test mode in a browser; Stripe unit-tested only). Observability (§12.6) still owed |
 | `ai-service/` | **Designed 24 Nov 2026 — awaiting review; no code** |
-| Tests | `backend/` has a Jest suite. **No tests anywhere else** |
+| Tests | Jest (`backend/`), `node:test` (`video-transcoder/`), Vitest for `lib/` only (`frontend/`), Maven in both Spring services |
 | Observability | No metrics backend, no tracing |
 | Deployment | `deploy/` manifests do not describe this system |
 
@@ -50,8 +51,8 @@ The revenue path. Design: `order-service/SYSTEM_DESIGN.md` Part III.
   - [~] `tests/integration/internal.routes.test.ts` — cannot compile without
         network access for `prisma generate`. Run `npx prisma generate && npm test`
         on a networked machine to close this out.
-- [~] **Phase 1 — order-service skeleton on the mock provider** — written, not yet Maven-built.
-      Phases 2–6 below are in the same state: code + unit tests, no real infra run yet
+- [x] **Phase 1 — order-service skeleton on the mock provider** — built and run on local infra;
+      the mock purchase runs create → webhook → `PAID` → `order.paid` → enrolment → receipt
   - [x] Align the scaffold: Java 21, Boot 4.0.3, `com.lms.order_service`, dependency set
   - [x] Flyway `V1__orders_baseline.sql` — five tables (`refunds` lands as V2 in Phase 6), `ddl-auto=validate`
   - [x] JWT filter + `OrderContextHolder`, fail-fast on missing secrets
@@ -60,7 +61,6 @@ The revenue path. Design: `order-service/SYSTEM_DESIGN.md` Part III.
   - [x] Outbox + `@Scheduled` relay with `FOR UPDATE SKIP LOCKED`
   - [x] Unit tests — **48/48 pass** across Phases 1–6
   - [~] `OrderFlowIntegrationTest` (Testcontainers) written, **not run** — needs Docker
-  - [ ] `./mvnw install` on a networked machine — blocked here on 9 undownloaded artifacts
   - [ ] `@DataJpaTest` on the partial unique index (the race itself is covered by the integration test's replay cases)
   - **Verify:** create an order against a real course, POST the dev mock webhook,
     see `order.paid` land in Kafka UI on `:8080` — steps in `order-service/SYSTEM_DESIGN.md` Phase 1
@@ -147,7 +147,8 @@ Design: `backend/SYSTEM_DESIGN.md` §4 and Phase 7; `ARCHITECTURE.md` §4.2.
 **Do the backend layering phases first** — moving tangled code is how a
 migration becomes a rewrite.
 
-- [ ] **backend Phase 1 — one Prisma client.** `new PrismaClient()` appears in
+- [x] **backend Phase 1 — one Prisma client.** Done 29 Nov 2026: `utils/prisma.ts`, 8 files migrated,
+      `utils/db.ts` deleted, awaited connect + disconnect on shutdown; measured one pool of 20. Was: `new PrismaClient()` in
       **seven** production files; each pool is `num_cpus × 2 + 1`, so one
       eight-core process can reach ~119 connections against a `max_connections`
       of 100, and two services cannot share a `$transaction`.
@@ -187,20 +188,21 @@ adds; `startSQSConsumer` is written and **never invoked** — keep it, do not de
 
 ## P4 — Notifications
 
-Design: `notification-service/SYSTEM_DESIGN.md` §12.
+Design: `notification-service/SYSTEM_DESIGN.md` §12. **Phases 0–5 built** (status corrected
+29 Nov 2026 from the code: `PushSender`, `SmsSender`, `DeadLetterService`, `RateLimitService`,
+`NotificationMetrics`, `TemplateSeeder` all exist). Still open: §14 critical-message availability.
 
-- [~] **Phase 1 — email end to end.** **Compiles** (fixed an uncatchable interface and
-      the Jackson 2 → 3 mismatch). Not yet run against Mongo/Kafka/SMTP
+- [x] **Phase 1 — email end to end.**
 - [x] **Phase 1b — template seeding.** `resources/seed-templates/*.json` + `TemplateSeeder`.
       `account-activation` not ported yet (needed only for the Phase 5 cutover)
-- [ ] **Phase 2 — push via FCM.** `firebase-admin`, `PushSender`,
+- [x] **Phase 2 — push via FCM.** `firebase-admin`, `PushSender`,
       `sendEachForMulticast`, deactivate `UNREGISTERED` tokens. Frontend: service
       worker, `getToken()`, `POST /api/v1/devices` after login
-- [ ] **Phase 3 — retry topic, DLQ, admin replay**
-- [ ] **Phase 4 — rate limiting + metrics.** Redis sliding window per
+- [x] **Phase 3 — retry topic, DLQ, admin replay**
+- [x] **Phase 4 — rate limiting + metrics.** Redis sliding window per
       `(tenantId, channel)` so one tenant's blast cannot starve another's
       transactional mail
-- [ ] **Phase 5 — SMS, and the backend cutover.** Port
+- [x] **Phase 5 — SMS, and the backend cutover.** Port
       `backend/views/activationMail.ejs` to an `account-activation` template,
       replace the `sendMail()` call in `registerUser` with a Kafka publish, then
       delete the backend's nodemailer path. **Deliberately last** — signup works
@@ -241,12 +243,45 @@ Replaced the generated look (glass, gradient text, lime-on-black, fabricated sta
 ## Public course pages, free previews, instructor profiles
 
 Design: `backend/SYSTEM_DESIGN.md` Part V, `frontend/SYSTEM_DESIGN.md` Part IX.
-**Designed 12 Nov 2026 — awaiting review; no code.**
+**Approved 29 Nov 2026. Phases 0, 1, 3 and 3b built and verified; Phase 2 next.**
+§24 defaults taken until you say otherwise: `/explore` stays login-only (Q1), usernames for
+instructors only (Q2), no thumbnail resizing yet (Q3).
 
-- [ ] **Phase 0** — instructor email out of every course response (a PII leak today)
-- [ ] **Phase 1** — public course page; every lesson's thumbnail via an id-free route (the reported bug)
+- [x] **Phase 0** — instructor email out of every course response. `instructorSelect` is
+      `{ id, name, avatar }`; a test fails if any course query selects `email` again
+- [x] **Phase 1** — public course page; every lesson's thumbnail via an id-free route (the reported bug)
+  - [x] `optionalAuth` (no token → anonymous; a bad or expired one → 401 so the client refreshes)
+  - [x] `GET /courses/:id` public; `curriculum[]` = `{ position, title, duration, thumbnailUrl }`, no ids
+  - [x] `GET /courses/:id/lessons/:position/thumbnail` streams the upload, else the poster; never redirects
+  - [x] Frontend: `useOptionalUser`, `PublicHeader` (shared with the landing page), `ViewerShell`,
+        `CurriculumList`, "Log in to buy" with `?next=` honoured on login, signup, verify (same-origin only)
+  - **Verified 29 Nov:** logged out, the page renders and lists every lesson with its image (title card
+    where none exists); no lesson id in the response or the DOM; Log in → back on the course.
+    Jest 290, Vitest 39, `next build` clean
 - [ ] **Phase 2** — unique usernames, public `/instructors/[username]`, Studio profile form
-- [ ] **Phase 3** — up to 2 free preview lessons per paid course, playable when logged in
+- [x] **Phase 3** — up to 2 free preview lessons per paid course, playable when logged in
+      (built before Phase 2: it does not depend on usernames)
+  - [x] Migration `lesson_previews` (`Video.isPreview`, default false — additive, one statement)
+  - [x] `PATCH /video-upload/:id { isPreview }`: owner only, paid courses only (400), cap of 2 in one
+        transaction behind `SELECT … FOR UPDATE` on the course (409 `PREVIEW_LIMIT`); failed lessons don't count
+  - [x] Playback check `owner || admin || enrolled || (isPreview && course published)`; still needs a login
+  - [x] `curriculum[].isPreview` for everyone; `videoId` on a preview for logged-in viewers only
+  - [x] Studio: "Free preview" switch in Edit lesson (disabled at 2 of 2), badge on the lesson row
+  - [x] Course page: "Watch a free preview" / "Log in to watch a free preview", playable preview rows,
+        the preview plays under "Free preview — buy to unlock all N lessons"; progress kept like any lesson
+  - **Verified 29 Nov on local infra with a paid course uploaded and transcoded through the real
+    pipeline:** student plays a preview (HLS from S3), gets 403 on both locked lessons; logged out sees the
+    badge and "Log in to watch", and no lesson id anywhere; two concurrent toggles against the real DB
+    — one 200, one 409, never 3 previews (3 runs); a third preview refused; Studio switch disabled at
+    2 of 2. Jest 302, Vitest 39
+  - **Bug found and fixed while verifying:** the course page fetched the course in parallel with the
+    session check. An expired access cookie is *dropped by the browser* (its `maxAge` equals the token
+    TTL), so that request went out anonymous and got no preview ids, while the session check refreshed
+    and showed the user as logged in. `optionalAuth`'s 401-on-expiry never fires on the web for this
+    reason. Public pages must load data **after** `useOptionalUser` settles
+- [x] **Phase 3b — lesson 1 always free (D7/D8, 29 Nov 2026).** Anyone, logged out included, plays the first
+      lesson of every course; it doesn't use one of the 2 preview picks. Resolves the old `coverVideoId` concern.
+      Verified logged out in the browser (lesson 1 plays, lesson 3 → 401); Jest 316 → 330 with the security tests
 
 ## AI tutor (`ai-service`)
 
@@ -290,7 +325,7 @@ key and secret when Phase 2a starts.
 Nothing here is optional before real users; it is only cheap to defer while
 there are none.
 
-- [ ] **Settle the port disagreements.** `backend` defaults to `5000` and the
+- [x] **Settle the port disagreements.** Done 29 Nov 2026: `5000`/`7000` everywhere (only `frontend/src/config/env.ts`'s fallbacks were off). `backend` defaults to `5000` and the
       frontend expects `5001`; the transcoder defaults to `7000` and the frontend
       expects `7070`. One decision, then fix `.env.sample`, `frontend/src/config/env.ts`,
       `README.md` and `deploy/lms-deployment.yaml` **together** (`ARCHITECTURE.md` §9)
@@ -316,7 +351,7 @@ there are none.
 
 ## Tests — the standing gap
 
-`backend/` has Jest. Nothing else has anything.
+Every service now has a suite (see the table at the top); what is listed below is what they still miss.
 
 - [ ] **`order-service`** — non-negotiable, it is the service that can lose money.
       State machine exhaustively; each provider's signature verifier against
@@ -380,7 +415,7 @@ the trigger, not on taste.
 Answer these and several phases unblock at once. Full context at
 `ARCHITECTURE.md` §9.
 
-1. **Ports `5000`/`7000` or `5001`/`7070`?** One answer fixes four files
+1. ~~**Ports `5000`/`7000` or `5001`/`7070`?**~~ Answered 29 Nov 2026: `5000`/`7000`.
 2. **`course-service` before or after commerce?** The design argues after, at a
    cost of ~150 lines later ported. If the split is imminent, Phase 0 and 2 of
    commerce should start there instead

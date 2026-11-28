@@ -53,7 +53,7 @@ export const videosApi = {
     return data.video;
   },
 
-  async update(id: string, payload: { title?: string; description?: string }): Promise<CourseVideo> {
+  async update(id: string, payload: { title?: string; description?: string; isPreview?: boolean }): Promise<CourseVideo> {
     const { data } = await apiClient.patch(endpoints.videos.byId(id), payload);
     return data.video;
   },

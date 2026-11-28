@@ -1,12 +1,16 @@
 // must stay first: modules below read process.env while they load
 import 'dotenv/config';
 import { app } from "./app";
-import { connectDB } from "./utils/db";
+import { connectDB, disconnectDB } from "./utils/prisma";
 import { ensureKafkaTopics, disconnectKafkaProducer } from "./services/kafka.service";
 import { startOrderEventsConsumer, stopOrderEventsConsumer } from "./services/kafkaConsumer.service";
 import { ensureUiConfigSeeded } from "./services/uiConfig.service";
 
-connectDB();
+// Nothing here works without Postgres: fail loudly at boot instead of on the first request.
+connectDB().catch((err) => {
+    console.error('[db] Could not connect to Postgres; exiting:', err);
+    process.exit(1);
+});
 
 // Create Kafka topics up front so the first upload doesn't race auto-creation.
 ensureKafkaTopics().catch((err) =>
@@ -30,7 +34,7 @@ const server = app.listen(PORT, () => {
 })
 
 const shutdown = async () => {
-    await Promise.allSettled([stopOrderEventsConsumer(), disconnectKafkaProducer()]);
+    await Promise.allSettled([stopOrderEventsConsumer(), disconnectKafkaProducer(), disconnectDB()]);
     server.close(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);

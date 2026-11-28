@@ -1,5 +1,6 @@
 // must stay first: modules below read process.env while they load
 import 'dotenv/config';
+import { DEV_BYPASS_OTP, isDevMode } from './utils/devMode';
 import express, { Request, Response } from 'express'
 import cors from 'cors'
 import cookieParser from 'cookie-parser';
@@ -33,6 +34,10 @@ if (missingEnvVars.length > 0) {
 }
 
 // in production a weak or sample secret means anyone can mint tokens, so refuse to start
+if (isDevMode()) {
+    console.warn(`[dev] NODE_ENV=development: activation emails are not sent and OTP ${DEV_BYPASS_OTP} verifies any account`);
+}
+
 if (process.env.NODE_ENV === 'production') {
     const sample = Object.fromEntries(
         (existsSync(join(__dirname, '.env.sample')) ? readFileSync(join(__dirname, '.env.sample'), 'utf8') : '')

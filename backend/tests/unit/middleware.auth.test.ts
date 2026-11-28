@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { isAuthenticated, authorizedRoles } from '../../middleware/auth';
+import { isAuthenticated, authorizedRoles, optionalAuth } from '../../middleware/auth';
 
 const makeRes = () => ({} as any);
 
@@ -84,5 +84,26 @@ describe('authorizedRoles', () => {
     const req: any = { user: {} };
     const err = await runMiddleware(authorizedRoles('admin'), req);
     expect(err.statusCode).toBe(403);
+  });
+});
+
+describe('optionalAuth', () => {
+  it('lets a request with no token through as anonymous', async () => {
+    const req: any = { cookies: {}, headers: {}, body: {} };
+    expect(await runMiddleware(optionalAuth, req)).toBeUndefined();
+    expect(req.user).toBeUndefined();
+  });
+
+  it('sets req.user from a valid token', async () => {
+    const req: any = { cookies: { access_token: validToken() }, headers: {}, body: {} };
+    expect(await runMiddleware(optionalAuth, req)).toBeUndefined();
+    expect(req.user.id).toBe('user-1');
+  });
+
+  it('answers 401 to an expired token so the client refreshes', async () => {
+    const expired = jwt.sign({ id: 'user-1', role: 'user' }, process.env.ACCESS_TOKEN_SECRET!, { expiresIn: -10 });
+    const req: any = { cookies: { access_token: expired }, headers: {}, body: {} };
+    expect((await runMiddleware(optionalAuth, req)).statusCode).toBe(401);
+    expect(req.user).toBeUndefined();
   });
 });

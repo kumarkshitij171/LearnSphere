@@ -160,7 +160,7 @@ describe('coverVideoId on course lists', () => {
     ]);
     expect(lastFindManyArgs().include.videos).toEqual({
       where: { status: 'READY' },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: 1,
       select: { id: true },
     });

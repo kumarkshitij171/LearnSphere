@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AlertCircle, CheckCircle2, Clock, Loader2, Lock, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -291,6 +292,33 @@ export function BuyCourse({
             <span>{message}</span>
           </div>
         ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+// A logged-out visitor sees the price and a way back here after logging in; checkout needs a session.
+export function LoginToBuy({ course }: { course: CourseDetail }) {
+  const free = !course.price;
+  const next = encodeURIComponent(`/courses/${course.id}`);
+  return (
+    <Card variant="panel">
+      <CardContent className="space-y-4 p-5">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-[0.12em] text-muted-foreground">
+            {free ? 'Free course' : 'One-time purchase'}
+          </p>
+          <p className="mt-1 text-3xl font-semibold tracking-tight">{free ? 'Free' : formatPrice(course.price, course.currency)}</p>
+        </div>
+        <Button asChild className="h-11 w-full">
+          <Link href={`/login?next=${next}`}>{free ? 'Log in to enrol' : 'Log in to buy'}</Link>
+        </Button>
+        <p className="text-center text-sm text-muted-foreground">
+          New here?{' '}
+          <Link href={`/signup?next=${next}`} className="font-medium text-foreground underline underline-offset-4">
+            Create an account
+          </Link>
+        </p>
       </CardContent>
     </Card>
   );

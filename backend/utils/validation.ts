@@ -151,10 +151,11 @@ export const thumbnailConfirmSchema = Joi.object({
     key: Joi.string().max(512).required().messages({ 'any.required': 'key is required' })
 });
 
-// Video update validation schema (title/description only; all optional)
+// Video update validation schema (all optional, at least one)
 export const updateVideoSchema = Joi.object({
     title: Joi.string().trim().min(1).max(200).optional(),
-    description: Joi.string().trim().max(5000).optional().allow(null, '')
+    description: Joi.string().trim().max(5000).optional().allow(null, ''),
+    isPreview: Joi.boolean().strict().optional()
 }).min(1);
 
 // Optional fields of the transcoder's /processed callback

@@ -46,6 +46,8 @@ export default function CourseStudioPage() {
   const [droppedFile, setDroppedFile] = useState<File | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [editingLesson, setEditingLesson] = useState<CourseVideo | null>(null);
+  // position 1 in the curriculum: always free to watch (backend SYSTEM_DESIGN.md D7), outside the cap
+  const firstReadyId = course?.videos.find((v) => v.status === 'READY')?.id ?? null;
   const [replacing, setReplacing] = useState<CourseVideo | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -334,7 +336,7 @@ export default function CourseStudioPage() {
             ) : (
               <div className="space-y-2.5">
                 {course.videos.map((v, i) => (
-                  <LessonRow key={v.id} video={v} index={i} actions={lessonActions} />
+                  <LessonRow key={v.id} video={v} index={i} actions={lessonActions} alwaysFree={v.id === firstReadyId} />
                 ))}
               </div>
             )}
@@ -394,7 +396,18 @@ export default function CourseStudioPage() {
         }}
       />
       <EditCourseDialog course={course} open={editOpen} onOpenChange={setEditOpen} onSaved={load} />
-      <EditLessonDialog video={editingLesson} onClose={() => setEditingLesson(null)} onSaved={load} />
+      <EditLessonDialog
+        video={editingLesson}
+        paidCourse={(course?.price ?? 0) > 0}
+        alwaysFree={!!editingLesson && editingLesson.id === firstReadyId}
+        otherPreviews={
+          course?.videos.filter(
+            (v) => v.isPreview && v.status !== 'FAILED' && v.id !== editingLesson?.id && v.id !== firstReadyId
+          ).length ?? 0
+        }
+        onClose={() => setEditingLesson(null)}
+        onSaved={load}
+      />
     </AppShell>
   );
 }

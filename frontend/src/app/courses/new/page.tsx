@@ -64,7 +64,7 @@ export default function NewCoursePage() {
     currency: 'INR',
     isPublished: false,
     instructorId: user.id,
-    instructor: { id: user.id, name: user.name || 'You', email: user.email || '' },
+    instructor: { id: user.id, name: user.name || 'You' },
     _count: { videos: 0 },
     createdAt: new Date().toISOString(),
   };

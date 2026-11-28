@@ -682,7 +682,7 @@ container. Websockets.
 3. **`markUserVerified`** — inferred from the verify flow; I have not read
    `verifyUser` end to end. Confirm during Phase 3 rather than designing against
    an assumption.
-4. **Port `5000` or `5001`?** §15.1. This needs an answer before the manifests
+4. ~~**Port `5000` or `5001`?**~~ **Answered 29 Nov 2026: `5000`.** §15.1. This needs an answer before the manifests
    are worth fixing.
 5. **Is `name` added to the access-token claims?** One line in
    `generateAccessToken`; gives every future service a personalised greeting
@@ -983,8 +983,8 @@ Each phase leaves the app working exactly as today until the next one lands.
 
 # Part V — Public course pages, free previews and instructor profiles
 
-Status: **design for review — no code written.** Decisions agreed with the user on
-12 Nov 2026 (§21.2). Screens: `../frontend/SYSTEM_DESIGN.md` Part IX. Schema:
+Status: **approved 29 Nov 2026; Phases 0, 1 and 3 built and verified, Phase 2 not started.** Decisions
+agreed with the user on 12 Nov 2026 (§21.2). Screens: `../frontend/SYSTEM_DESIGN.md` Part IX. Schema:
 `../DATABASE_DESIGN.md` §3.
 
 ## 21. HLD
@@ -1014,6 +1014,11 @@ allow), SEO beyond page titles, redirects from an old username.
 | D4 | Locked-lesson thumbnails come from an id-free route that **streams** the image | §21.3 |
 | D5 | Instructor bio: optional, plain text, ≤ 500 characters | plain text needs no HTML sanitiser |
 | D6 | The instructor's email leaves every course response (Phase 0) | `instructorSelect` returns `email`, so any logged-in user can read it today — a PII leak whether or not this ships |
+| D7 | **The first lesson of every course is free to watch for anyone, logged out included** — paid or free course (decided 29 Nov 2026) | a taste before an account or a purchase; it also makes the first lesson's id (`coverVideoId`, the course cover's poster) public by intent rather than a leak (`BUGS.md` B-001) |
+| D8 | That first lesson does **not** count toward D3's cap: an instructor can still mark up to 2 *other* lessons as previews, which stay logged-in only | the automatic preview should not take away the instructor's choice |
+
+"First lesson" is the first READY lesson in curriculum order (`createdAt`, then `id`) — position 1,
+the same lesson the course cover's poster comes from. It moves when that lesson is deleted or fails.
 
 ### 21.3 The constraint that shapes it: a lesson id is a stream key
 
@@ -1030,7 +1035,7 @@ Until playback is protected:
   and streams the bytes — never a redirect, whose `Location` would expose the key;
 - a **preview** lesson's id goes to logged-in viewers only — sending it is what makes
   the preview playable;
-- an anonymous viewer receives no lesson ids at all.
+- an anonymous viewer receives no lesson ids, except the first lesson's (D7: it is public by intent).
 
 When protected playback lands, its entitlement check is
 `owner || admin || enrolled || (lesson.isPreview && logged in)`; the id-free
@@ -1094,6 +1099,12 @@ places as `isAuthenticated`:
 
 The 401 matters: the frontend interceptor refreshes on it. Treating an expired token
 as anonymous would show a logged-in user the logged-out page and never refresh.
+
+**Learned while building Phase 3 (29 Nov 2026):** on the web this 401 rarely fires. The
+access cookie's `maxAge` equals the token's lifetime, so the browser drops it when it
+expires and the request arrives with *no* token — anonymous, by the table above. The
+frontend therefore loads a public page's data only after its session check (which
+refreshes) has settled; see `../frontend/SYSTEM_DESIGN.md` §35.
 
 ### 22.3 API
 
@@ -1201,6 +1212,7 @@ route already requires a login, which is D1.
 | **1** | Public course page and lesson thumbnails: `optionalAuth`, the curriculum fields, the position route; frontend public shell, "Log in to buy" with a return path | logged out, `/courses/:id` renders and every lesson shows its image; no lesson id in the response or the page; logging in from it lands back on the course |
 | **2** | Usernames and instructor profile: schema, backfill, auto-assign, profile and edit endpoints; `/instructors/[username]`, the Studio profile form, instructor links | logged out, `/instructors/<handle>` lists published courses only; changing the handle in Studio moves the page; a taken handle is refused |
 | **3** | Free previews: `isPreview`, the cap, the playback check; Studio toggle, badges, preview playback | a logged-in non-buyer plays a preview and gets 403 on a locked lesson; logged out sees "Log in to watch"; a third preview is refused |
+| **3b** | D7/D8: lesson 1 always free and public. `curriculum[0]` carries `isPreview` + `videoId` for every viewer; `GET /video-upload/:id` takes `optionalAuth` and lets anyone play position 1 of a published course; the cap ignores position 1; Studio shows lesson 1 as a fixed free preview | logged out, lesson 1 plays and lesson 2 answers 401; a logged-in non-buyer still gets 403 on a locked lesson; with lesson 1 automatic, two more previews are accepted and a third refused |
 | — | **Deferred** | public `/explore`, avatar upload, thumbnail resizing, username redirects, protected playback |
 
 Phase 1 first because it is the reported bug. Phase 0 stands alone because it is a

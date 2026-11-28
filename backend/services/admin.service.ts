@@ -1,6 +1,5 @@
-import { PrismaClient, Prisma, Role } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { prisma } from '../utils/prisma';
+import { Prisma, Role } from '@prisma/client';
 
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 100;

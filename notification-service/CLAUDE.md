@@ -84,6 +84,12 @@ registered" failure rather than crashing.
 - Template rendering is deliberately plain `{{variable}}` substitution — no
   Thymeleaf, no EJS. An unresolved placeholder is a permanent error, never a
   literal `{{name}}` mailed to a user.
+- **Email templates** (`resources/seed-templates/*.email.json`) follow the Studio look: table layout,
+  inline styles, the near-black mark with the yellow play, one near-black button. `TemplateSeeder` only
+  **inserts missing** templates — editing a seed file changes fresh installs, not a running Mongo; push a
+  change live with `POST /api/v1/templates` (upsert, `X-Internal-Api-Key`). Button links use `{{appUrl}}`,
+  declared as a template **default** (`http://localhost:3000`), so producers need not send it; a
+  deployment overrides it with one upsert per template.
 - `NotificationMessage` is a published contract other services code against.
   It is **additive-only**: new optional fields are fine, renaming or removing
   one breaks every producer.

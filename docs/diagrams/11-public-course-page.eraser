@@ -1,0 +1,48 @@
+// Public course page and free previews (sequence-diagram)
+// Grounded in backend/SYSTEM_DESIGN.md Part V and frontend/SYSTEM_DESIGN.md Part IX;
+// code: backend/controllers/course.controller.ts (getCourse, getLessonThumbnailAt),
+// backend/services/video.service.ts (updateLessonWithPreview), frontend/src/app/courses/[id]/page.tsx.
+// Phases 0, 1 and 3 built 29 Nov 2026. A lesson id is a stream key, so no id reaches a viewer
+// without access - except a free preview's, and only when logged in.
+
+title Public Course Page - Curriculum, Thumbnails, Free Previews
+
+Instructor [icon: user-check]
+Visitor [icon: user, label: "Visitor or student"]
+Frontend [icon: nextjs]
+Backend [icon: nodejs]
+Postgres [icon: postgresql]
+S3 [icon: aws-simple-storage-service]
+Transcoder [icon: nodejs]
+
+// --- instructor marks a free preview (paid courses, at most 2) ---
+Instructor > Frontend: Studio, Edit lesson, Free preview on
+Frontend > Backend: PATCH /video-upload/{videoId} isPreview true
+Backend > Postgres: BEGIN; SELECT course FOR UPDATE
+Backend > Postgres: count other previews, failed lessons excluded
+Backend > Postgres: set isPreview, or 409 PREVIEW_LIMIT at 2
+Backend --> Frontend: lesson with isPreview
+
+// --- anyone opens the course page ---
+Visitor > Frontend: open /courses/{id}
+Frontend > Backend: GET /users/me, refreshing the session if needed
+Frontend > Backend: GET /courses/{id} after the session check settles (optionalAuth)
+Backend > Postgres: course + READY lessons ordered createdAt, id
+Backend --> Frontend: curriculum position title duration isPreview thumbnailUrl, no ids
+Backend --> Frontend: plus videoId on previews when logged in
+Frontend > Backend: GET /courses/{id}/lessons/{n}/thumbnail?v=updatedAt
+Backend > S3: uploaded thumbnail, else processed {videoId}/poster.jpg
+Backend --> Frontend: streamed image bytes, immutable cache, never a redirect
+
+// --- logged-in viewer plays a preview ---
+Visitor > Frontend: Watch a free preview
+Frontend > Backend: GET /video-upload/{videoId}
+Backend > Backend: isPreview and course published, else enrolled, owner or admin
+Backend --> Frontend: hlsMasterPath
+Frontend > Transcoder: GET /api/video-transcoder/hls/{videoId}/master.m3u8
+Transcoder > S3: stream playlist and segments
+Transcoder --> Frontend: HLS, played under Free preview - buy to unlock all lessons
+
+// --- logged out ---
+Visitor > Frontend: Log in to watch or Log in to buy
+Frontend > Frontend: /login?next=/courses/{id}, same-origin paths only

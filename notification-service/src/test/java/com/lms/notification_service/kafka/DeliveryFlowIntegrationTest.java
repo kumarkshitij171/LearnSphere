@@ -259,7 +259,7 @@ class DeliveryFlowIntegrationTest {
         assertThat(mail.getSubject()).isEqualTo("Your LearnSphere activation code: 482193");
         assertThat(mail.getAllRecipients()[0].toString()).isEqualTo("jane@example.com");
         String html = (String) mail.getContent();
-        assertThat(html).contains("Welcome to LearnSphere, Jane!").contains(">482193<")
+        assertThat(html).contains("Hi Jane, enter this code").contains(">482193<")
                 .contains("href=\"http://localhost:3000/verify?otp=482193&amp;token=abc\"").doesNotContain("{{");
     }
 }

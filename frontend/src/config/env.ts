@@ -56,7 +56,7 @@ export const env = Object.freeze({
   apiBaseUrl: readEnv(
     'NEXT_PUBLIC_API_BASE_URL',
     process.env.NEXT_PUBLIC_API_BASE_URL,
-    { fallback: 'http://localhost:5001' }
+    { fallback: 'http://localhost:5000' }
   ),
 
   /** Base URL of order-service (orders, payments, refunds). */
@@ -86,7 +86,7 @@ export const env = Object.freeze({
   transcoderUrl: readEnv(
     'NEXT_PUBLIC_TRANSCODER_URL',
     process.env.NEXT_PUBLIC_TRANSCODER_URL,
-    { fallback: 'http://localhost:7070' }
+    { fallback: 'http://localhost:7000' }
   ),
 
   isProduction: process.env.NODE_ENV === 'production',

@@ -2,10 +2,18 @@ import { NextFunction, Request, Response } from 'express';
 import { catchAsyncError } from '../middleware/catchAsyncError';
 import ErrorHandler from '../utils/ErrorHandler';
 import {
+  deleteS3Object,
   generatePresignedUploadURL,
   generatePresignedUploadURLForVideo,
+  rawVideoKey,
   s3ObjectExists,
+  s3ObjectSize,
 } from '../services/s3.service';
+
+// One presigned PUT tops out at 5 GB; the Studio says the same (frontend/src/lib/upload.ts).
+export const MAX_VIDEO_BYTES = 5 * 1024 ** 3;
+const VIDEO_CONTENT_TYPE = /^video\/[a-z0-9.+-]{1,64}$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 import {
   createVideoRecord,
   markVideoProcessed,
@@ -14,6 +22,8 @@ import {
   deleteVideoRecord,
   requeueVideo,
   findVideoThumbnail,
+  updateLessonWithPreview,
+  MAX_PREVIEWS_PER_COURSE,
 } from '../services/video.service';
 import {
   THUMBNAIL_REDIRECT_HEADERS,
@@ -23,7 +33,7 @@ import {
   removeThumbnail,
   verifyThumbnailUpload,
 } from '../services/asset.service';
-import { isEnrolled } from '../services/course.service';
+import { findFirstReadyLessonId, isEnrolled } from '../services/course.service';
 import { transcodeReportExtras } from '../utils/validation';
 import { randomUUID } from 'crypto';
 
@@ -54,7 +64,11 @@ export const presignVideoUpload = catchAsyncError(
     if (!userId) {
       return next(new ErrorHandler(400, 'User not found'));
     }
-    const contentType = req.body?.contentType ?? 'video/mp4';
+    const contentType = req.body?.contentType || 'video/mp4';
+    // the type is signed into the URL; only a video type may be stored in the raw bucket
+    if (typeof contentType !== 'string' || !VIDEO_CONTENT_TYPE.test(contentType)) {
+      return next(new ErrorHandler(400, 'Only video files can be uploaded'));
+    }
     const videoId = randomUUID();
     const { url, key } = await generatePresignedUploadURLForVideo(videoId, contentType);
     return res.status(200).json({ uploadUrl: url, videoId, key });
@@ -72,11 +86,11 @@ export const confirmVideoUpload = catchAsyncError(
     if (!userId) {
       return next(new ErrorHandler(400, 'User not found'));
     }
+    // originalKey / originalS3Path from the client are ignored: a lesson's source is always the key
+    // presign signed for it, so it can never point at (and later delete) another instructor's upload
     const {
       videoId,
       courseId,
-      originalS3Path,
-      originalKey,
       title,
       description,
       duration,
@@ -96,14 +110,16 @@ export const confirmVideoUpload = catchAsyncError(
       return next(new ErrorHandler(500, 'S3_RAW_VIDEO_BUCKET is not configured'));
     }
 
-    let key: string;
-    if (originalKey) {
-      key = originalKey;
-    } else if (originalS3Path) {
-      const match = originalS3Path.match(new RegExp(`s3://${bucket}/(.+)`));
-      key = match ? match[1] : `${videoId}/original.mp4`;
-    } else {
-      key = `${videoId}/original.mp4`;
+    if (typeof videoId !== 'string' || !UUID.test(videoId)) {
+      return next(new ErrorHandler(400, 'videoId is not one this service issued'));
+    }
+    const key = rawVideoKey(videoId);
+    // a presigned PUT cannot cap size, so the upload is checked once it exists
+    const size = await s3ObjectSize(bucket, key);
+    if (size === null) return next(new ErrorHandler(400, 'The video has not finished uploading'));
+    if (size > MAX_VIDEO_BYTES) {
+      await deleteS3Object(bucket, key).catch((err) => console.error('[S3] Could not delete an oversized upload:', err));
+      return next(new ErrorHandler(400, 'A video can be at most 5 GB'));
     }
 
     const video = await createVideoRecord({
@@ -197,15 +213,22 @@ export const getVideo = catchAsyncError(
       return next(new ErrorHandler(404, 'Video not found'));
     }
 
-    // Owner/admin always; otherwise the requester must be enrolled in the course.
-    const isOwner = video.userId === req.user!.id;
-    const isAdmin = req.user!.role === 'ADMIN';
-    if (!isOwner && !isAdmin) {
-      const enrolled = video.courseId
-        ? await isEnrolled(req.user!.id, video.courseId)
-        : false;
-      if (!enrolled) {
-        return next(new ErrorHandler(403, 'You must be enrolled to view this video'));
+    // The first lesson of a published course is free for anyone, logged out included (D7). Past
+    // that: owner/admin always; a preview for any logged-in user; else enrolled.
+    const published = !!video.Course?.isPublished;
+    const isFirstLesson =
+      published && video.status === 'READY' && !!video.courseId &&
+      (await findFirstReadyLessonId(video.courseId)) === video.id;
+    if (!isFirstLesson) {
+      if (!req.user) return next(new ErrorHandler(401, 'Log in to watch this lesson'));
+      const isOwner = video.userId === req.user.id;
+      const isAdmin = req.user.role === 'ADMIN';
+      const openPreview = video.isPreview && published;
+      if (!isOwner && !isAdmin && !openPreview) {
+        const enrolled = video.courseId ? await isEnrolled(req.user.id, video.courseId) : false;
+        if (!enrolled) {
+          return next(new ErrorHandler(403, 'You must be enrolled to view this video'));
+        }
       }
     }
 
@@ -218,6 +241,7 @@ export const getVideo = catchAsyncError(
         duration: video.duration,
         status: video.status,
         hlsMasterPath: video.hlsMasterPath,
+        isPreview: video.isPreview,
         createdAt: video.createdAt,
       },
     });
@@ -238,11 +262,30 @@ export const updateVideo = catchAsyncError(
       return next(new ErrorHandler(403, 'You do not have permission to modify this video'));
     }
 
-    const { title, description } = req.body;
-    const updated = await updateVideoRecord(videoId, {
+    const { title, description, isPreview } = req.body;
+    const fields = {
       ...(title !== undefined && { title }),
       ...(description !== undefined && { description }),
-    });
+    };
+
+    let updated;
+    if (isPreview === undefined) {
+      updated = await updateVideoRecord(videoId, fields);
+    } else {
+      if (!video.Course) return next(new ErrorHandler(400, 'This lesson is not part of a course'));
+      if (isPreview && !(video.Course.price > 0)) {
+        return next(new ErrorHandler(400, 'Every lesson of a free course is already free to watch'));
+      }
+      const result = await updateLessonWithPreview(videoId, video.Course.id, fields, isPreview);
+      if (!result.ok) {
+        return next(
+          new ErrorHandler(409, `A course can have at most ${MAX_PREVIEWS_PER_COURSE} free preview lessons`, {
+            code: 'PREVIEW_LIMIT',
+          })
+        );
+      }
+      updated = result.video;
+    }
 
     return res.status(200).json({
       success: true,
@@ -251,6 +294,7 @@ export const updateVideo = catchAsyncError(
         title: updated.title,
         description: updated.description,
         status: updated.status,
+        isPreview: updated.isPreview,
       },
     });
   }

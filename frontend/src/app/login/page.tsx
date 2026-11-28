@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { AuthShell } from '@/components/auth-shell';
 import { useGuestOnly } from '@/hooks/useGuestOnly';
 import { usersApi, getApiErrorMessage } from '@/lib/api';
+import { nextFromLocation, useNextPath, withNext } from '@/lib/next-path';
 import {
   Loader2,
   Mail,
@@ -23,6 +24,7 @@ import {
 export default function LoginPage() {
   const router = useRouter();
   const checkingSession = useGuestOnly();
+  const next = useNextPath();
   const [formData, setFormData] = useState({
     email: '',
     password: '',
@@ -79,7 +81,7 @@ export default function LoginPage() {
       });
 
       setSuccessMessage('Signed in successfully.');
-      router.push('/dashboard');
+      router.push(nextFromLocation());
     } catch (error) {
       console.error('Login error:', error);
       setApiError(
@@ -100,7 +102,7 @@ export default function LoginPage() {
       await usersApi.reverifyEmail(formData.email);
       // The reverify endpoint emails a fresh code and sets the token cookie
       // that the /verify page reads to confirm the OTP.
-      router.push(`/verify?email=${encodeURIComponent(formData.email)}`);
+      router.push(withNext(`/verify?email=${encodeURIComponent(formData.email)}`, next));
     } catch (error) {
       console.error('Resend verification error:', error);
       setApiError(
@@ -130,7 +132,7 @@ export default function LoginPage() {
         <p className="text-muted-foreground">
           Don&apos;t have an account?{' '}
           <Link
-            href="/signup"
+            href={withNext('/signup', next)}
             className="font-medium text-foreground underline decoration-foreground/30 underline-offset-4 transition-colors hover:decoration-foreground"
           >
             Create one for free

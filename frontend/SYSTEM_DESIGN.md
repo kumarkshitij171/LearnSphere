@@ -325,8 +325,8 @@ last two:
 
 | Key | Default (dev) | Notes |
 |---|---|---|
-| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:5001` | **disagrees with the backend's `5000`** — §12.1 |
-| `NEXT_PUBLIC_TRANSCODER_URL` | `http://localhost:7070` | **disagrees with the transcoder's `7000`** — §12.1 |
+| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:5000` | matches the backend (settled 29 Nov 2026) |
+| `NEXT_PUBLIC_TRANSCODER_URL` | `http://localhost:7000` | matches the transcoder (settled 29 Nov 2026) |
 | `NEXT_PUBLIC_ORDER_API_URL` | *(Phase 2)* | |
 
 `readEnv` throws in production and warns-with-fallback in development, logging
@@ -355,13 +355,13 @@ handling silently.
 
 | Issue | Detail |
 |---|---|
-| **Port disagreements** | §12.1 |
+| ~~Port disagreements~~ | resolved 29 Nov 2026 — §12.1 |
 | `masterPlaylistUrl` fallback | returns a URL for a video that has none, turning a UI state into a player 404 — §8.2 |
 | No client-side `/me` cache | every guarded page refetches. Correct today, wrong once screens multiply — Phase 3 |
 | `NEXT_PUBLIC_*` are build-time | a container image is bound to its environment's URLs. Either build per environment or move to a runtime-config endpoint — decide at P5, not now |
 | No bundle budget | `hls.js` is not small and nothing watches the bundle |
 
-### 12.1 The port disagreements
+### 12.1 The port disagreements — resolved 29 Nov 2026 (`5000`/`7000`)
 
 `env.ts` defaults to `:5001` for the API and `:7070` for the transcoder. The
 backend defaults to `5000` (`backend/index.ts:14`) and the transcoder to `7000`
@@ -463,7 +463,7 @@ SSR of authenticated pages.
 
 ## 13. Open questions
 
-1. **Ports `5001`/`7070` or `5000`/`7000`?** §12.1. One answer fixes four files.
+1. ~~**Ports `5001`/`7070` or `5000`/`7000`?**~~ **Answered 29 Nov 2026: `5000`/`7000`** — `env.ts` fallbacks changed; samples already agreed.
 2. **Provider checkout: modal or redirect?** Razorpay's JS modal keeps the user
    on our page and makes the "payment received, unlocking" state natural. Stripe
    Checkout redirects, which means the return URL has to re-enter the polling
@@ -1826,7 +1826,7 @@ file is picked, shows upload progress, and offers "Use automatic" to remove a cu
 
 # Part IX — Public course page, free previews, instructor profile
 
-Status: **design for review — no code written.** The contract, decisions and phases
+Status: **approved 29 Nov 2026; Phases 0, 1 and 3 built, Phase 2 not started.** The contract, decisions and phases
 are in `../backend/SYSTEM_DESIGN.md` Part V; this part is the screens. Each phase
 lands backend and frontend together, numbered as there.
 
@@ -1870,7 +1870,7 @@ missing thumbnails by reading `curriculum[].thumbnailUrl`, which carries no less
 
 | File | Change |
 |---|---|
-| `hooks/useOptionalUser.ts` (new) | the current user or null; never redirects. On session expiry it drops to null instead of sending the viewer to `/login` as `useRequireAuth` does |
+| `hooks/useOptionalUser.ts` (new) | the current user or null; never redirects. On session expiry it drops to null instead of sending the viewer to `/login` as `useRequireAuth` does. Pages fetch only after it settles: an expired access cookie is dropped by the browser, so a parallel request goes out anonymous |
 | `components/public-header.tsx` (new) | the landing page's header, extracted so public pages share it |
 | `components/viewer-shell.tsx` (new) | `AppShell` with a user, else the public header |
 | `app/courses/[id]/page.tsx` | `useRequireAuth` → `useOptionalUser`; `ViewerShell`; preview playback |

@@ -15,7 +15,7 @@ export interface CourseSummary {
   coverVideoId?: string | null;
   isPublished: boolean;
   instructorId: string;
-  instructor?: { id: string; name: string; email: string };
+  instructor?: { id: string; name: string; avatar?: string | null };
   _count?: { videos: number; enrollments?: number };
   createdAt: string;
 }
@@ -37,7 +37,11 @@ export interface CourseVideo {
   resolutions?: Array<{ label: string; width: number; height: number; bandwidth: number }> | null;
   /** S3 key of an uploaded thumbnail; null = the transcoder's poster frame */
   thumbnail?: string | null;
+  /** free to watch for any logged-in user (paid courses, at most MAX_PREVIEWS) */
+  isPreview?: boolean;
 }
+
+export const MAX_PREVIEWS = 2;
 
 /** Where to PUT a thumbnail image, and the key to confirm afterwards. */
 export interface ThumbnailPresign {
@@ -45,12 +49,24 @@ export interface ThumbnailPresign {
   key: string;
 }
 
+export interface CurriculumEntry {
+  /** 1-based over the course's ready lessons */
+  position: number;
+  title: string;
+  duration: number | null;
+  /** id-free backend path: `/api/v1/courses/:id/lessons/:position/thumbnail?v=…` */
+  thumbnailUrl: string;
+  isPreview: boolean;
+  /** only on a preview, only for a logged-in viewer — what makes it playable */
+  videoId?: string;
+}
+
 export interface CourseDetail extends CourseSummary {
   enrolled: boolean;
   canAccessVideos: boolean;
   videos: CourseVideo[];
-  /** ready lessons' titles and lengths, for everyone — what a buyer gets, without stream ids */
-  curriculum?: Array<{ title: string; duration: number | null }>;
+  /** ready lessons for every viewer, logged out included — never a lesson id (it is a stream key) */
+  curriculum?: CurriculumEntry[];
 }
 
 export interface CreateCoursePayload {
