@@ -46,6 +46,15 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 | B-027 | medium | backend · security | `express.json({ limit: '50mb' })` applies to every route, so any endpoint (login included) parses a 50 MB body before validation | 2026-11-29 | open |
 | B-028 | medium | backend · perf | List queries have no `take`: catalogue and instructor lists (`course.service.ts`), admin users (`admin.service.ts:32`), instructor requests (`instructorRequest.service.ts:23`) return every row | 2026-11-29 | open |
 | B-029 | low | backend · ops | No logger: winston is a dependency nothing imports, and 43 `console.*` calls do the logging, while `CLAUDE.md` says "Logging via winston" | 2026-11-29 | open |
+| B-036 | high | frontend · security | Open redirect: `?next=/%09/evil.example` passes `safeNextPath` (tab is stripped by the browser → `//evil.example`); login, signup, verify and `useGuestOnly` follow it | 2026-11-29 | open |
+| B-037 | medium | notification-service | Receipt, payment-failed and refund email buttons default to `http://localhost:3000` (`appUrl` in the seed files); a fresh environment mails broken links | 2026-11-29 | open |
+| B-038 | medium | backend + transcoder | Aborted thumbnail / HLS requests leak S3 sockets: `body.pipe(res)` never destroys the S3 stream; a public endpoint can drain the SDK's pool | 2026-11-29 | open |
+| B-039 | critical | order-service · security | Mock payments are **on by default** (`MOCK_PAYMENTS_ENABLED:true`) and the capture endpoint has no ownership or environment check — anyone can get a paid course free where the variable is unset | 2026-11-29 | open |
+| B-040 | medium | backend · security | Replacing a lesson's file skips the new guards: `presignReplacement` signs any content type, `confirmReplacement` has no 5 GB cap | 2026-11-29 | open |
+| B-041 | low | backend · data | Lessons stored with a non-standard raw key (legacy route, or a client key before 29 Nov) now leave their raw upload orphaned on delete | 2026-11-29 | open |
+| B-042 | low | backend · conventions | Upload validation regexes (`VIDEO_CONTENT_TYPE`, `UUID`) live in the controller, not `utils/validation.ts` as `backend/CLAUDE.md` requires | 2026-11-29 | open |
+| B-043 | low | backend | The dev-mode warning sits between the production-secrets comment and the check it describes (`app.ts:36`) | 2026-11-29 | open |
+| B-044 | low | backend · security | `X-Internal-Api-Key` / `X-Transcoder-Api-Key` compared with `!==`, not a constant-time compare | 2026-11-29 | open |
 
 ### Detail
 
@@ -64,6 +73,27 @@ and reconcile on next visit; find the path that left the spinner on.
 **B-013 — LocalStack amnesia.** Seen this session: every existing lesson's poster 404'd after a
 restart. *Fix options:* enable LocalStack persistence in `docker-compose.yml`, or a `make reseed`
 that marks orphaned `Video` rows `FAILED`.
+
+**B-039 — mock payments on by default.** `order-service/src/main/resources/application.properties:66`
+`lms.payment.mock.enabled=${MOCK_PAYMENTS_ENABLED:true}`; `MockGatewayController` (`POST
+/api/v1/mock-gateway/orders/{id}/capture`) checks neither the caller nor the environment. Reproduced
+29 Nov: MOCK order → capture → `PAID` → enrolled in ~1 s. *Fix:* default `false`, and refuse to start with
+the mock enabled outside a dev profile. **Fix before any deployment.**
+
+**B-036 — open redirect through `?next=`.** `frontend/src/lib/next-path.ts:7` checks only `//` and `/\`.
+`new URL('/\t/evil.example', origin).origin` is `http://evil.example` (verified). *Fix:* resolve with
+`new URL(raw, window.location.origin)` and require the same origin, or reject control and whitespace
+characters; add the case to `next-path.test.ts`.
+
+**B-037 — `appUrl` hard-coded in seeds.** *Fix:* supply it from notification-service config (e.g.
+`lms.notification.app-url`) merged into template defaults at render time.
+
+**B-038 — S3 streams not destroyed on abort.** `backend/controllers/course.controller.ts:119`,
+`video-transcoder/src/index.ts:85`. *Fix:* `stream.pipeline(body, res, cb)`.
+
+**B-040 — replace flow bypasses upload guards.** `backend/controllers/videoUpload.controller.ts:330` and
+`:361`. *Fix:* the same `VIDEO_CONTENT_TYPE` check and `s3ObjectSize` / `MAX_VIDEO_BYTES` check as presign
+and confirm.
 
 **B-025 — legacy presign route.** `routes/videoUpload.routes.ts` `/generate-presigned-url` →
 `generatePresignedURL` signs a PUT for `uploads/{userId}/{uuid}-{fileName}` with the client's own

@@ -6,3 +6,4 @@ data/db
 localstack-data
 memory.md
 .DS_Store
+.local
