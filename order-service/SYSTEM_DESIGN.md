@@ -616,7 +616,7 @@ its existing design: order-service publishes a `NotificationMessage` onto the
   "notificationId": "<orderId>:receipt",
   "tenantId": "learnsphere",
   "userId": "clx123…",
-  "channels": ["EMAIL"],
+  "channels": ["EMAIL", "PUSH", "IN_APP"],
   "templateName": "order-receipt",
   "target": { "email": "student@example.com", "phone": null, "deviceTokens": null },
   "variables": {
@@ -624,11 +624,16 @@ its existing design: order-service publishes a `NotificationMessage` onto the
     "amount": "₹499.00",
     "orderId": "01J…",
     "paymentId": "pay_PabC…",
-    "purchasedAt": "29 Sep 2026"
+    "purchasedAt": "29 Sep 2026",
+    "link": "/courses/clx456…"
   },
   "attempt": 0
 }
 ```
+
+Receipts, payment failures and refunds go to all three channels. Push is skipped
+for a user with no registered device, and `link` opens the course from push and
+the in-app inbox; email ignores it.
 
 Deriving `notificationId` from the order id (`<orderId>:receipt`) means a
 redelivered `order.paid` produces the *same* notification id, so the existing
@@ -637,7 +642,7 @@ idempotent end to end without a line of new code.
 
 What the service does need:
 
-1. **Three template rows** (`channel = EMAIL`): `order-receipt`,
+1. **Template rows on every channel** (`EMAIL`, `PUSH`, `IN_APP`): `order-receipt`,
    `payment-failed`, `refund-processed`. They go in through the existing
    `POST /api/v1/templates`.
 2. **A way for templates to get there reproducibly.** Today nothing seeds Mongo —

@@ -65,12 +65,17 @@ public class NotificationPublisher {
         vars.put("name", StringUtils.hasText(order.getUserName()) ? order.getUserName() : "there");
         vars.put("courseTitle", order.getCourseTitle());
         vars.put("orderId", order.getId().toString());
+        // push and inbox notifications open the course; email ignores it
+        vars.put("link", "/courses/" + order.getCourseId());
         return vars;
     }
 
+    // every template ships in all three; push is skipped for a user with no registered device
+    static final List<String> CHANNELS = List.of("EMAIL", "PUSH", "IN_APP");
+
     private void publish(Order order, String notificationId, String template, Map<String, String> vars) {
         outboxService.enqueue(props.topics().notifications(), order, new NotificationMessage(notificationId,
-                order.getTenantId(), order.getUserId(), List.of("EMAIL"), template,
+                order.getTenantId(), order.getUserId(), CHANNELS, template,
                 new NotificationTarget(order.getUserEmail(), null, null), vars, 0));
     }
 }

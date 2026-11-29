@@ -36,7 +36,6 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 | B-015 | low | backend | `Topic creation errors` logged by kafkajs on every startup when the topic already exists | 2026-11-29 | open |
 | B-016 | medium | backend + frontend · auth | Signup names must match `/^[a-zA-Z\s]+$/` — rejects O'Brien, Jean-Luc, José and every Devanagari name | 2026-11-29 | open |
 | B-017 | medium | frontend · auth | OTP auto-submit never fires when the code is typed: `!joined.includes('')` is always false | 2026-11-29 | open |
-| B-018 | low | order-service · notifications | Receipts go out on `EMAIL` only, but the in-app inbox's empty state says "Receipts … appear here" | 2026-11-29 | open |
 | B-019 | low | order-service | A new order for a course with a live unpaid order returns that order even when a different provider was asked for — the switch is silently dropped | 2026-11-29 | open |
 | B-020 | low | backend · admin | Admin "Live courses" counts published courses with no ready lesson (8), which the catalogue hides (students see 5) | 2026-11-29 | open |
 | B-021 | low | notification-service · ops | Aggregate `/actuator/health` is `DOWN` whenever SMTP is unset (mail health check); readiness/liveness stay UP | 2026-11-29 | open |
@@ -54,6 +53,8 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 | B-042 | low | backend · conventions | Upload validation regexes (`VIDEO_CONTENT_TYPE`, `UUID`) live in the controller, not `utils/validation.ts` as `backend/CLAUDE.md` requires | 2026-11-29 | open |
 | B-043 | low | backend | The dev-mode warning sits between the production-secrets comment and the check it describes (`app.ts:36`) | 2026-11-29 | open |
 | B-044 | low | backend · security | `X-Internal-Api-Key` / `X-Transcoder-Api-Key` compared with `!==`, not a constant-time compare | 2026-11-29 | open |
+| B-045 | medium | frontend · a11y | The course hero's "Watch a free preview" button sits inside `CourseCover`, which is `aria-hidden` — screen readers cannot reach it | 2026-11-30 | open |
+| B-046 | low | backend · UX | A rate-limited sign-up or login shows "Request failed with status code 429". `authLimiter`'s `message` is a bare string (`app.ts:66`), so `getApiErrorMessage` finds no `message` field and falls back to axios's text. The verify and resend limiters already send `{ success, message }` | 2026-11-30 | open |
 
 ### Detail
 
@@ -88,6 +89,12 @@ characters; add the case to `next-path.test.ts`.
 `:361`. *Fix:* the same `VIDEO_CONTENT_TYPE` check and `s3ObjectSize` / `MAX_VIDEO_BYTES` check as presign
 and confirm.
 
+**B-045 — free-preview button hidden from assistive tech.** `frontend/src/components/course-cover.tsx`
+puts `aria-hidden` on the whole cover; the course page renders its play / log-in buttons as children, so
+they vanish from the accessibility tree (found while recording: `getByRole('button')` could not see it).
+*Fix:* keep `aria-hidden` on the decorative image and title only, and render the overlay controls
+outside it.
+
 **B-025 — legacy presign route.** `routes/videoUpload.routes.ts` `/generate-presigned-url` →
 `generatePresignedURL` signs a PUT for `uploads/{userId}/{uuid}-{fileName}` with the client's own
 `contentType`, no course check, no confirm step and no size check. Nothing in the frontend calls it.
@@ -105,12 +112,6 @@ For an INR-first product this refuses most real names. *Fix:* `^[\p{L}\p{M}][\p{
 `String.prototype.includes('')` is always `true`. Typed codes need a click on "Verify & continue"; only
 paste auto-submits. *Fix:* check the digits array instead (`next.every(Boolean)` / `/^\d{6}$/`), add a
 Vitest for it. Affects signup and `/verify`.
-
-**B-018 — receipts not in the inbox.** `order-service/.../NotificationPublisher.java:73` sends
-`List.of("EMAIL")`, although `seed-templates/order-receipt.in_app.json` already exists. *Fix:* add
-`IN_APP` to the channel list (and the same for refund/payment-failed), or change the empty-state copy.
-
-
 
 **B-019 — provider switch dropped.** `uq_order_active` returns the live order (`order-service/SYSTEM_DESIGN.md`
 case b) without comparing providers. Reproduced: an abandoned Razorpay checkout, then a MOCK request →

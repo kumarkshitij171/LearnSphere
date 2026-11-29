@@ -97,6 +97,13 @@ The revenue path. Design: `order-service/SYSTEM_DESIGN.md` Part III.
 - [x] **Phase 5 — Stripe.** The seam held: only `provider/stripe/` and config changed
 - [x] **Phase 6 — refunds and admin.** `RefundService`, admin endpoints,
       `order.refunded` → enrolment revocation (full refunds only), purchase history + admin refund UI
+- [ ] **Receipts a buyer can keep.** Today a paid order's receipt is only a notification
+      (email, in-app, push). Add a receipt page on Purchases with a PDF download, carrying the
+      order id, course, amount, gateway and paid-at time. `order-service` owns the receipt
+      number. A refund gets a matching credit note. Open question: does it also need to be
+      a GST tax invoice?
+  - **Verify:** buy a course, open Purchases and download the PDF. Its total matches the
+    `orders` row and the receipt email.
 
 ---
 
@@ -319,6 +326,28 @@ Design: `ai-service/SYSTEM_DESIGN.md` (what is built, how the AI works, agent co
 
 Needs from you: answers to `ai-service/SYSTEM_DESIGN.md` §19, and the LiveKit Cloud URL,
 key and secret when Phase 2a starts.
+
+## Next — Git hooks with Husky
+
+**Added 29 Nov 2026 as the next piece of work.** Not designed yet: per Ways of Working, a short
+design note (what each hook runs, and its time budget) comes first and gets a reaction before any
+setup. Starting point:
+
+- **Root `package.json`** (private, dev-only) holding `husky` + `lint-staged`, with a `prepare`
+  script. The repo has none today: every service carries its own, and the Spring services have none.
+- **pre-commit** (seconds, staged files only):
+  - lint-staged: `next lint` + `check-styles` for `frontend/`, `tsc --noEmit` for whichever Node
+    service has staged files (`backend/`, `frontend/`, `video-transcoder/`).
+  - Refuse staged secrets: any `.env` (not `.env.sample`), `.local/`, and tokens such as
+    `github_pat_…`, `rzp_live_…`, `sk_live_…`. Today a token sits in the remote URL, so this
+    matters.
+- **commit-msg**: refuse a `Co-Authored-By` or "Generated with" line (root `CLAUDE.md` rule), and
+  keep the `feat:` / `fix:` / `docs:` prefixes already used.
+- **pre-push** (slower): tests of the services the push touches — Jest (`backend`), Vitest
+  (`frontend`), `node:test` (`video-transcoder`), `./mvnw -q test` (`order-service`,
+  `notification-service`). Remember `npx prisma generate` before the backend's Jest.
+- Open: backend has no lint script yet (ESLint is backend Phase 4); hooks stay a convenience and
+  `--no-verify` remains possible, so CI (P5) is still the real gate.
 
 ## P5 — Operability
 

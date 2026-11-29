@@ -43,7 +43,7 @@ class NotificationPublisherTest {
 
         assertThat(message.notificationId()).isEqualTo(order.getId() + ":receipt");
         assertThat(message.templateName()).isEqualTo("order-receipt");
-        assertThat(message.channels()).containsExactly("EMAIL");
+        assertThat(message.channels()).containsExactly("EMAIL", "PUSH", "IN_APP");
         assertThat(message.target().email()).isEqualTo("student@example.com");
         assertThat(message.userId()).isEqualTo("u1");
         assertThat(message.attempt()).isZero();
@@ -52,6 +52,7 @@ class NotificationPublisherTest {
                 .containsEntry("amount", "₹499.00")
                 .containsEntry("paymentId", "pay_1")
                 .containsEntry("courseTitle", "Kafka for Beginners")
+                .containsEntry("link", "/courses/" + order.getCourseId())
                 .containsKeys("orderId", "purchasedAt");
     }
 
