@@ -2,7 +2,7 @@
 
 A learning-management platform for video courses: instructors create courses and upload videos that are transcoded to adaptive HLS; students enroll and watch. Built as a polyglot monorepo with role-based access control (student / instructor / admin).
 
-**[▶ Watch the product tour (2 min)](docs/media/learnsphere-showcase.mp4)**: an instructor publishes a ₹99 course, the admin changes the live site from UI config with no redeploy, and a student signs up, watches the free first lesson and buys the course with Razorpay.
+**[▶ Watch the product tour (2½ min)](docs/media/learnsphere-showcase.mp4)**: an instructor publishes a ₹99 course, the admin changes the live site from UI config with no redeploy, and a student signs up, watches the free first lesson, buys the course with Razorpay, switches stream quality between 1080p and 360p mid-lesson, and lets the next lesson play on its own.
 
 ## Architecture
 

@@ -55,6 +55,7 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 | B-044 | low | backend · security | `X-Internal-Api-Key` / `X-Transcoder-Api-Key` compared with `!==`, not a constant-time compare | 2026-11-29 | open |
 | B-045 | medium | frontend · a11y | The course hero's "Watch a free preview" button sits inside `CourseCover`, which is `aria-hidden` — screen readers cannot reach it | 2026-11-30 | open |
 | B-046 | low | backend · UX | A rate-limited sign-up or login shows "Request failed with status code 429". `authLimiter`'s `message` is a bare string (`app.ts:66`), so `getApiErrorMessage` finds no `message` field and falls back to axios's text. The verify and resend limiters already send `{ success, message }` | 2026-11-30 | open |
+| B-047 | low | video-transcoder · ABR | A low-bitrate source gets the same `BANDWIDTH` on every rung (the whiteboard lessons: 301000 on 1080p through 240p). `ladder.ts:89` caps each rung at the source's own bitrate, so on a slow link hls.js has nothing smaller to step down to. *Fix:* scale the cap by the rung's share of the source's pixels | 2026-11-30 | open |
 
 ### Detail
 
