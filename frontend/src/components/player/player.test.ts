@@ -33,6 +33,7 @@ describe('keyboard shortcuts', () => {
     expect(actionForKey({ key: 'ArrowLeft' })).toEqual({ type: 'seekBy', seconds: -5 });
     expect(actionForKey({ key: 'ArrowUp' })).toEqual({ type: 'volumeBy', delta: 0.05 });
     expect(actionForKey({ key: 'f' })).toEqual({ type: 'fullscreen' });
+    expect(actionForKey({ key: 'c' })).toEqual({ type: 'captions' });
     expect(actionForKey({ key: '7' })).toEqual({ type: 'seekPercent', percent: 70 });
     expect(actionForKey({ key: '>', shiftKey: true })).toEqual({ type: 'rateStep', direction: 1 });
     expect(actionForKey({ key: '<', shiftKey: true })).toEqual({ type: 'rateStep', direction: -1 });

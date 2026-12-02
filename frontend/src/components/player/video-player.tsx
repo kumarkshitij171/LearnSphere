@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Captions,
   Maximize,
@@ -18,7 +18,7 @@ import {
 import { cn } from '@/lib/utils';
 import { CenterFeedback, type Chip, type Flash, type Ripple } from './center-feedback';
 import { ControlButton, Pill } from './control-button';
-import { loadPrefs, savePrefs } from './prefs';
+import { loadCaptionsOn, loadPrefs, saveCaptionsOn, savePrefs } from './prefs';
 import { ProgressBar } from './progress-bar';
 import { SettingsMenu } from './settings-menu';
 import { actionForKey, isTypingTarget, stepRate, type PlayerAction } from './shortcuts';
@@ -33,6 +33,11 @@ export interface PlayerNeighbour {
   onPlay: () => void;
   /** shown on the Up next card */
   thumbnail?: React.ReactNode;
+}
+
+/** What a page may do to the player from outside it (transcript and time links). */
+export interface VideoPlayerHandle {
+  seekTo: (seconds: number, opts?: { play?: boolean }) => void;
 }
 
 export interface VideoPlayerProps {
@@ -57,6 +62,10 @@ export interface VideoPlayerProps {
   onProgress?: (position: number, duration: number, ended: boolean) => void;
   /** count down and play `next` when this lesson ends */
   autoAdvance?: boolean;
+  /** a blob: URL of WebVTT captions, shown through a <track> once the lesson has a transcript */
+  captionsUrl?: string | null;
+  /** the playhead, at most 4 times a second */
+  onTimeUpdate?: (seconds: number) => void;
   className?: string;
 }
 
@@ -64,8 +73,12 @@ const IDLE_MS = 2500;
 type FullscreenDoc = Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> };
 type FullscreenEl = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
 type IosVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
+const TIME_UPDATE_MS = 250;
 
-export function VideoPlayer({
+const captionTracks = (video: HTMLVideoElement) =>
+  Array.from(video.textTracks).filter((t) => t.kind === 'subtitles' || t.kind === 'captions');
+
+export const VideoPlayer = forwardRef<VideoPlayerHandle, VideoPlayerProps>(function VideoPlayer({
   src,
   title,
   previous,
@@ -79,8 +92,10 @@ export function VideoPlayer({
   startAt,
   onProgress,
   autoAdvance = true,
+  captionsUrl,
+  onTimeUpdate,
   className,
-}: VideoPlayerProps) {
+}, ref) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [prefs] = useState(loadPrefs);
@@ -100,7 +115,9 @@ export function VideoPlayer({
   const [ripple, setRipple] = useState<Ripple | null>(null);
   const [chip, setChip] = useState<Chip | null>(null);
   const [hasCaptions, setHasCaptions] = useState(false);
-  const [captionsOn, setCaptionsOn] = useState(false);
+  const [captionsOn, setCaptionsOn] = useState(loadCaptionsOn);
+  const captionsOnRef = useRef(captionsOn);
+  captionsOnRef.current = captionsOn;
   const idleTimer = useRef<ReturnType<typeof setTimeout>>();
   const counter = useRef(0);
   const lastTap = useRef<{ t: number; x: number } | null>(null);
@@ -111,6 +128,8 @@ export function VideoPlayer({
   const [upNextDismissed, setUpNextDismissed] = useState(false);
   const progressRef = useRef(onProgress);
   progressRef.current = onProgress;
+  const timeRef = useRef(onTimeUpdate);
+  timeRef.current = onTimeUpdate;
 
   const nextId = () => ++counter.current;
 
@@ -172,25 +191,62 @@ export function VideoPlayer({
     return () => clearTimeout(t);
   }, [resumedFrom]);
 
+  // the playhead for whatever follows it (the transcript), throttled with a trailing call
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const emit = () => {
+      timer = undefined;
+      last = performance.now();
+      timeRef.current?.(v.currentTime);
+    };
+    const onTime = () => {
+      if (timer) return;
+      const wait = TIME_UPDATE_MS - (performance.now() - last);
+      if (wait <= 0) emit();
+      else timer = setTimeout(emit, wait);
+    };
+    v.addEventListener('timeupdate', onTime);
+    v.addEventListener('seeked', onTime);
+    return () => {
+      clearTimeout(timer);
+      v.removeEventListener('timeupdate', onTime);
+      v.removeEventListener('seeked', onTime);
+    };
+  }, [src]);
+
   // ---- captions: shown only when the video actually has a text track ----
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
-    const update = () => setHasCaptions(Array.from(v.textTracks).some((t) => t.kind === 'subtitles' || t.kind === 'captions'));
+    const update = () => {
+      const tracks = captionTracks(v);
+      for (const t of tracks) t.mode = captionsOnRef.current ? 'showing' : 'hidden';
+      setHasCaptions(tracks.length > 0);
+    };
     v.textTracks.addEventListener('addtrack', update);
+    v.textTracks.addEventListener('removetrack', update);
     update();
-    return () => v.textTracks.removeEventListener('addtrack', update);
-  }, [src]);
+    return () => {
+      v.textTracks.removeEventListener('addtrack', update);
+      v.textTracks.removeEventListener('removetrack', update);
+    };
+  }, [src, captionsUrl, hls.attachments]);
 
-  const toggleCaptions = () => {
+  /** Returns the new state, or null when the lesson has no captions to toggle. */
+  const toggleCaptions = useCallback((): boolean | null => {
     const v = videoRef.current;
-    if (!v) return;
-    const on = !captionsOn;
-    for (const t of Array.from(v.textTracks)) {
-      if (t.kind === 'subtitles' || t.kind === 'captions') t.mode = on ? 'showing' : 'hidden';
-    }
+    const tracks = v ? captionTracks(v) : [];
+    if (!tracks.length) return null;
+    const on = !captionsOnRef.current;
+    for (const t of tracks) t.mode = on ? 'showing' : 'hidden';
+    captionsOnRef.current = on;
     setCaptionsOn(on);
-  };
+    saveCaptionsOn(on);
+    return on;
+  }, []);
 
   // ---- fullscreen + picture-in-picture ----
   useEffect(() => {
@@ -322,9 +378,13 @@ export function VideoPlayer({
         }
         case 'seekTo':
           return media.seek(action.position === 'start' ? 0 : state.duration);
+        case 'captions': {
+          const on = toggleCaptions();
+          return on === null ? undefined : setChip({ id: nextId(), text: on ? 'Captions on' : 'Captions off' });
+        }
       }
     },
-    [togglePlay, seekBy, media, state.muted, state.volume, state.duration, state.rate, toggleFullscreen, onTheaterChange, theater, togglePip]
+    [togglePlay, seekBy, media, state.muted, state.volume, state.duration, state.rate, toggleFullscreen, onTheaterChange, theater, togglePip, toggleCaptions]
   );
 
   const onKey = useCallback(
@@ -367,6 +427,18 @@ export function VideoPlayer({
     if (controlsVisible && state.started && !state.paused) setIdle(true);
     else poke();
   };
+
+  const { seek: seekMedia, play: playMedia } = media;
+  useImperativeHandle(
+    ref,
+    () => ({
+      seekTo: (seconds, opts) => {
+        seekMedia(seconds);
+        if (opts?.play) playMedia();
+      },
+    }),
+    [seekMedia, playMedia]
+  );
 
   const retry = () => {
     resumeAt.current = videoRef.current?.currentTime || null;
@@ -414,7 +486,13 @@ export function VideoPlayer({
           }}
           onDoubleClick={toggleFullscreen}
           onPointerUp={onSurfacePointerUp}
-        />
+        >
+          {/* same-origin blob, so the video needs no crossOrigin. hls.js disables and empties every captions
+              track when it detaches and attaches, so each attach gets a fresh track that loads its cues again */}
+          {captionsUrl ? (
+            <track key={`${captionsUrl}#${hls.attachments}`} kind="captions" src={captionsUrl} srcLang="en" label="English" />
+          ) : null}
+        </video>
 
         {fullscreen && title ? (
           <div
@@ -533,7 +611,7 @@ export function VideoPlayer({
 
               <Pill className="shrink-0">
                 {hasCaptions ? (
-                  <ControlButton label={captionsOn ? 'Turn off captions' : 'Captions'} shortcut="c" pressed={captionsOn} onClick={toggleCaptions}>
+                  <ControlButton label={captionsOn ? 'Turn off captions' : 'Captions'} shortcut="c" pressed={captionsOn} onClick={() => toggleCaptions()}>
                     <Captions className={cn('h-5 w-5', captionsOn && 'text-highlight')} />
                   </ControlButton>
                 ) : null}
@@ -584,5 +662,4 @@ export function VideoPlayer({
       </div>
     </div>
   );
-}
-
+});

@@ -73,6 +73,13 @@ export const env = Object.freeze({
     { fallback: 'http://localhost:8085' }
   ),
 
+  /** Base URL of ai-service (captions, transcripts, the AI console). */
+  aiApiBaseUrl: readEnv(
+    'NEXT_PUBLIC_AI_API_URL',
+    process.env.NEXT_PUBLIC_AI_API_URL,
+    { fallback: 'http://localhost:8087' }
+  ),
+
   /** Firebase web config for push. All optional: without them push is not offered. */
   firebase: Object.freeze({
     apiKey: readOptional(process.env.NEXT_PUBLIC_FIREBASE_API_KEY),

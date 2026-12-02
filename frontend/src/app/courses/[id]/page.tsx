@@ -9,15 +9,18 @@ import { CourseCover } from '@/components/course-cover';
 import { CurriculumList } from '@/components/course/curriculum-list';
 import { InstructorPreviewBar } from '@/components/course/instructor-preview-bar';
 import { LessonPlaylist } from '@/components/course/lesson-playlist';
+import { LessonRail } from '@/components/course/lesson-rail';
 import { ProgressCard } from '@/components/course/progress-card';
 import { LessonThumbnail } from '@/components/lesson-thumbnail';
-import { VideoPlayer } from '@/components/player/video-player';
+import { VideoPlayer, type VideoPlayerHandle } from '@/components/player/video-player';
+import { TranscriptPanel } from '@/components/transcript/transcript-panel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toaster';
 import { ViewerShell } from '@/components/viewer-shell';
+import { useLessonTranscript } from '@/hooks/useLessonTranscript';
 import { useOptionalUser } from '@/hooks/useOptionalUser';
 import { coursesApi, getApiErrorMessage, videosApi, type CourseDetail, type CourseVideo, type CurriculumEntry } from '@/lib/api';
 import { courseLength, pluralize } from '@/lib/format';
@@ -25,6 +28,7 @@ import { formatPrice } from '@/lib/money';
 import { masterPlaylistUrl } from '@/lib/playback';
 import { loadProgress, recordProgress, resumePosition, type ProgressMap } from '@/lib/progress';
 import { recordActivity } from '@/lib/activity';
+import { createTimeChannel } from '@/lib/time-channel';
 import { cn } from '@/lib/utils';
 
 const THEATER_KEY = 'learnsphere.player.theater';
@@ -61,6 +65,9 @@ function CoursePage() {
   // a free preview playing for a viewer who has not bought the course
   const [preview, setPreview] = useState<{ position: number; video: CourseVideo } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const playerRef = useRef<VideoPlayerHandle>(null);
+  // the playhead reaches the transcript without re-rendering this page
+  const [time] = useState(createTimeChannel);
 
   useEffect(() => setTheater(readTheater()), []);
   useEffect(() => {
@@ -102,6 +109,12 @@ function CoursePage() {
   const activeIndex = active ? lessons.indexOf(active) : -1;
   // whatever is on screen: an owned lesson, or a preview
   const playing = course?.canAccessVideos ? active : preview?.video ?? null;
+  // captions for anyone who can watch it, the free first lesson logged out included (ai-service Q6)
+  const playingId = playing?.id ?? null;
+  const transcript = useLessonTranscript(playingId, !checking);
+  const seekTo = useCallback((seconds: number) => playerRef.current?.seekTo(seconds, { play: true }), []);
+  // a new lesson starts its transcript highlight from the top, not where the last one was
+  useEffect(() => time.set(0), [playingId, time]);
 
   const playPreview = useCallback(
     async (entry: CurriculumEntry) => {
@@ -241,6 +254,7 @@ function CoursePage() {
           autoPlay
           startAt={resumePosition(progress[preview.video.id])}
           onProgress={onProgress}
+          captionsUrl={transcript.captionsUrl}
           maxHeightVh={72}
         />
       </div>
@@ -251,6 +265,7 @@ function CoursePage() {
   const player = active ? (
     <VideoPlayer
       key={active.id}
+      ref={playerRef}
       src={masterPlaylistUrl(active)}
       title={active.title}
       previous={neighbour(activeIndex - 1)}
@@ -261,6 +276,8 @@ function CoursePage() {
       autoPlay={Boolean(searchParams.get('lesson'))}
       startAt={resumePosition(progress[active.id])}
       onProgress={onProgress}
+      captionsUrl={transcript.captionsUrl}
+      onTimeUpdate={time.set}
       maxHeightVh={theater ? 82 : 72}
     />
   ) : null;
@@ -374,7 +391,20 @@ function CoursePage() {
     <div className="space-y-4">
       <ProgressCard lessons={lessons} progress={progress} activeId={activeId} onPlay={select} />
       {lessons.length ? (
-        <LessonPlaylist lessons={lessons} activeId={activeId} progress={progress} onSelect={select} hiddenCount={canManage ? hiddenCount : 0} />
+        <LessonRail
+          lessons={
+            <LessonPlaylist
+              lessons={lessons}
+              activeId={activeId}
+              progress={progress}
+              onSelect={select}
+              hiddenCount={canManage ? hiddenCount : 0}
+              className="rounded-none border-0"
+            />
+          }
+          // keyed so a new lesson's transcript starts unfiltered and following the playhead
+          transcript={<TranscriptPanel key={playingId} transcript={transcript} time={time} onSeek={seekTo} />}
+        />
       ) : null}
     </div>
   ) : (

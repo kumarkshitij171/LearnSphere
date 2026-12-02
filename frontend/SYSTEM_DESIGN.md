@@ -1890,9 +1890,13 @@ Progress on a preview is kept like any other lesson's (`lib/progress.ts`, local)
 
 # Part X — AI tutor: captions, transcript, tutor, voice, lesson check
 
-Status: **design for review — no code written (24 Nov 2026).** The contract, decisions
-and phases are in `../ai-service/SYSTEM_DESIGN.md`; this part is the screens and the
-frontend files. Each phase lands with its ai-service phase, numbered as there.
+Status: **Phase 1 built and verified in the browser on local infra (3 Dec 2026)**: captions
+in the player (the free first lesson logged out too), the Transcript tab with search and
+click-to-seek, the Studio chips, and the `/admin/ai` Overview with Reprocess and Run
+reconcile. Phases 2–5 are design for review.
+The contract, decisions and phases are in `../ai-service/SYSTEM_DESIGN.md`; this part is
+the screens and the frontend files. Each phase lands with its ai-service phase, numbered as
+there.
 
 ## 36. Screens
 

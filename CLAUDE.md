@@ -45,8 +45,14 @@ Where a service doc and a root doc disagree about that service's *internals*, th
   `Video.readyAt`; Kafka `video.lifecycle` (`video.ready` on a transition into READY, `video.removed` on delete, replace,
   retry and course delete, best-effort); `GET /internal/lessons[/:videoId]` with `position` and `freePreview`; Postgres on
   `pgvector/pgvector:pg15-trixie`; UI-config flags `aiTutor`, `aiVoice`, `lessonCheck` (off). Verified on local infra.
-  Phase 1 (the `ai-service/` Python service: captions and transcript) is next. Captions go to anyone who can watch a
-  lesson, the free first lesson logged out included; every other AI feature is full-access only (Q6, 2 Dec 2026).
+  Captions go to anyone who can watch a lesson, the free first lesson logged out included; every other AI feature is
+  full-access only (Q6, 2 Dec 2026).
+- **AI service — Phase 1** (`ai-service/SYSTEM_DESIGN.md` Part III, `frontend/SYSTEM_DESIGN.md` Part X; 3 Dec 2026, on
+  `feat/ai-service`): the `ai-service/` Python service, `ai-api` (:8087) and `ai-worker`. Every READY lesson gets
+  captions and a transcript from local Whisper (`small.en`, CPU) and 384-dim fastembed passages in `ai.lesson_chunks`;
+  a Postgres job queue with version guards, reconcile and read repair keeps it in step with `video.lifecycle`. Player
+  captions, the Transcript tab, Studio chips and the `/admin/ai` Overview. Verified on local infra, about 7–9 s per
+  minute of audio on an Apple M5. Phase 2a (typed tutor, summaries) waits on LiveKit keys and the open §19 decisions.
 
 **Gaps / built-but-not-wired**
 - **SQS→Kafka bridge** — `startSQSConsumer` is *defined but never invoked*. The Kafka event currently originates from the backend `confirm` call, not from S3 events. **Planned: to be wired up later — keep as reference, do not delete.**
@@ -81,7 +87,7 @@ Where a service doc and a root doc disagree about that service's *internals*, th
 
 ## Overview
 
-LearnSphere is a multi-service learning-management platform built around video courses. It is a polyglot monorepo with **five** independently-runnable services, communicating over Kafka and HTTP. They share one Postgres **instance** but **one schema per service** — nobody writes anybody else's tables (`DATABASE_DESIGN.md` §1). All infrastructure (Postgres, Redis, Kafka, LocalStack, MongoDB) runs locally via `docker-compose.yml`.
+LearnSphere is a multi-service learning-management platform built around video courses. It is a polyglot monorepo with **six** independently-runnable services, communicating over Kafka and HTTP. They share one Postgres **instance** but **one schema per service** — nobody writes anybody else's tables (`DATABASE_DESIGN.md` §1). All infrastructure (Postgres, Redis, Kafka, LocalStack, MongoDB) runs locally via `docker-compose.yml`.
 
 ```
 frontend (Next.js :3000) ──HTTP──▶ backend (Express/TS :5000) ──Kafka──▶ video-transcoder (Node/TS :7000)
@@ -92,6 +98,8 @@ frontend (Next.js :3000) ──HTTP──▶ backend (Express/TS :5000) ──Ka
 
 order-service (Spring :8086)        — Postgres schema `orders` (Flyway) · Kafka `order.*` · Phases 1–6 built
 notification-service (Spring :8085) — Mongo · Redis · Kafka `notifications` · tenant-aware
+ai-service (Python :8087 + worker)  — Postgres schema `ai` (Alembic, pgvector) · Kafka `video.lifecycle` (from backend)
+                                      · S3 processed (read) · backend internal API · Phase 1 built and verified
 
 S3 is LocalStack locally and real AWS in production, switched by `LOCAL_STACK_DATA_SOURCE`.
 Full picture, including the target topology and the scaling plan: `ARCHITECTURE.md`.
@@ -128,11 +136,19 @@ Each service has its own dependencies and is run separately. Start infra first: 
 - `./mvnw spring-boot:run` to run, `./mvnw test` to test, `./mvnw clean package` to build.
 - Delivers email, push and SMS from Kafka `notifications`; see its `README.md` and `SYSTEM_DESIGN.md`.
 
+### ai-service/ — Python 3.12 / FastAPI + worker (port 8087)
+- **uv**, never pip. From `ai-service/`: `uv sync`, `uv run alembic upgrade head` (schema `ai`), `uv run ai-api` (FastAPI, routes under `/api/v1/ai`) and `uv run ai-worker` (the `video.lifecycle` consumer, job runners, reconcile). `make ai` from the root migrates, then starts both.
+- Copy `.env.sample` → `.env` and run from `ai-service/` (`.env` is read from the working directory). Requires `DATABASE_URL`, `ACCESS_TOKEN_SECRET` and `INTERNAL_API_KEY`; the last two must equal the backend's. The backend must be running: lessons and access come from its `/api/v1/internal/*`.
+- No FFmpeg binary (PyAV bundles it). Models load on first use: the first lesson downloads about half a gigabyte into `AI_MODEL_CACHE_DIR`.
+- Alembic migrations are hand-written and live in schema `ai`, `alembic_version` included; never `--autogenerate`.
+- **Phase 1 (captions and transcript) built and verified on local infra (3 Dec 2026).** See its `CLAUDE.md` and `SYSTEM_DESIGN.md`.
+
 ### Tests
 - **backend** has a Jest + ts-jest suite under `backend/tests/` — `npm test`, `npm run test:watch`, `npm run test:coverage`. `@prisma/client` is auto-mocked via `backend/__mocks__/@prisma/client.ts` (shared deep mock); AWS SDK v3 via `aws-sdk-client-mock`; `kafkajs` and `services/notification.service` via `jest.mock`. Integration tests hit the real routes through `tests/helpers/testApp.ts` (no rate limiter). Covers auth (service/middleware/routes), s3, kafka, sqs, video services, the internal
 catalogue route and `utils/money`. **`npx prisma generate` must have run**, or every
 suite that imports a route fails to compile (`Prisma` namespace members missing).
 - **video-transcoder** has a `node:test` suite under `src/**/*.test.ts` — `npm test` (ladder, master playlist, probe incl. a real-ffprobe rotation check, job retry/classification, callback, config). **order-service** and **notification-service**: `./mvnw clean test` (order-service's Testcontainers test skips without Docker).
+- **ai-service** has a pytest suite under `ai-service/tests/` — `uv run pytest` (unit, plus `integration`-marked Testcontainers tests on the pgvector image that skip without Docker). Its gate adds `uv run ruff check .`, `uv run ruff format --check .` and `uv run mypy` (strict).
 
 ## Architecture Notes
 
@@ -185,7 +201,7 @@ Multi-tenant by design: `NotificationApiFilter` requires an `X-Tenant-Id` header
 | MongoDB | 27017 | `mongo` / `mongo123`, UI :8081 |
 | RedisInsight | 5540 | Postgres has **no web UI** — use `docker exec -it postgres_db psql -U testUser -d testDB` (pgAdmin was removed; see `README.md` → Database) |
 
-**AWS vs LocalStack**: both backend and video-transcoder pick their AWS endpoint from `LOCAL_STACK_DATA_SOURCE` — `true` → LocalStack (`LOCALSTACK_ENDPOINT`, path-style, `test`/`test` creds), `false` → real AWS. Backend reads it via `config/awsConfig.ts` (`awsClientConfig()`); the transcoder via `src/config/conf.ts`.
+**AWS vs LocalStack**: backend, video-transcoder and ai-service pick their AWS endpoint from `LOCAL_STACK_DATA_SOURCE` — `true` → LocalStack (`LOCALSTACK_ENDPOINT`, path-style, `test`/`test` creds), `false` → real AWS. Backend reads it via `config/awsConfig.ts` (`awsClientConfig()`); the transcoder via `src/config/conf.ts`; ai-service via `src/ai_service/config.py`, its S3 client built in `ingest/storage.py` (read-only, processed bucket).
 
 ## Conventions
 - **Comments**: keep them minimal, generic, and to the point. Prefer one short line explaining *why* over multi-line blocks restating *what* the code does. Don't add a comment unless it earns its place — no step-by-step narration, no JSDoc on self-explanatory functions.

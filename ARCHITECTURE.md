@@ -49,7 +49,7 @@ this system.
 | `video-transcoder/` | Node + TypeScript (ESM, tsx), FFmpeg | 7000 | Transcode `video.uploaded` → HLS; serve HLS from S3 | **Working** |
 | `order-service/` | Spring Boot / Java | 8086 | `Order`, `Payment`, `Refund` | **Scaffold only** |
 | `notification-service/` | Spring Boot 4.0.3 / Java 21 | 8085 | Every outbound message to a human | **Phase 1 written, build unverified** |
-| `ai-service/` | Python 3.12 / FastAPI, LiveKit Agents | 8087 | Lesson transcripts, the course search index, summaries and quiz questions; tutor conversations and lesson checks; the agent graph and its prompts | **Phase 0 done 2 Dec 2026** (backend groundwork: `video.lifecycle`, lesson lookups, pgvector image); Phase 1 next, on `feat/ai-service` |
+| `ai-service/` | Python 3.12 (uv) / FastAPI, faster-whisper, fastembed; LiveKit Agents from Phase 2a | 8087 | Lesson transcripts, the course search index, summaries and quiz questions; tutor conversations and lesson checks; the agent graph and its prompts | **Phase 1 built and verified** (captions and transcript, 3 Dec 2026, on `feat/ai-service`). Phase 0, the backend groundwork (`video.lifecycle`, lesson lookups, pgvector image), done 2 Dec 2026 |
 
 Two services are Node, two are Spring, one is Next.js. That is a deliberate
 polyglot split rather than an accident: the IO-bound, S3-and-FFmpeg-shaped work
@@ -58,7 +58,10 @@ is Node, and the transactional, money-and-delivery-shaped work is Spring, where
 Python for the same kind of reason: the speech, embedding and voice-agent
 libraries it is built on (faster-whisper, fastembed, LiveKit Agents) live there.
 Its design is `ai-service/SYSTEM_DESIGN.md`; it reaches the catalogue only
-through the internal API and a Kafka topic, never the `public` schema.
+through the internal API and a Kafka topic, never the `public` schema. It runs
+as two processes from one codebase: `ai-api` (HTTP, `/api/v1/ai`) and
+`ai-worker` (the `video.lifecycle` consumer, a job queue in its own schema `ai`,
+local transcription and indexing).
 
 ### 2.1 The boundaries that matter
 
@@ -122,13 +125,21 @@ Diagram: `docs/diagrams/02-current-topology.eraser`.
 
   notification-service :8085 ─▶ Mongo :27017 · Redis · Kafka   (consumers written, unverified)
   order-service :8086        ─▶ nothing yet                    (Spring scaffold)
+
+  ai-service                 (make ai · Phase 1 built and verified)
+    ai-api :8087  ◀──HTTP(cookie)── frontend   (captions, transcript, Studio status, admin)
+    ai-worker     ◀── Kafka video.lifecycle    (from backend: video.ready, video.removed)
+                  ─▶ LocalStack S3             (read only: the lowest rendition's segments)
+    both          ─▶ Postgres :5434            (Alembic, schema ai, pgvector)
+                  ─▶ backend /api/v1/internal/* (X-Internal-Api-Key: lessons, access)
 ```
 
 All infrastructure is local containers. **AWS vs LocalStack is one flag**,
-`LOCAL_STACK_DATA_SOURCE`, read in `backend/config/awsConfig.ts` and
-`video-transcoder/src/config/conf.ts`. Nothing else in either codebase knows
-which it is talking to, which is why the production cutover is configuration
-rather than a rewrite.
+`LOCAL_STACK_DATA_SOURCE`, read in `backend/config/awsConfig.ts`,
+`video-transcoder/src/config/conf.ts` and `ai-service/src/ai_service/config.py`
+(its client is built in `ingest/storage.py`). Nothing else in any of the three
+codebases knows which it is talking to, which is why the production cutover is
+configuration rather than a rewrite.
 
 ---
 
@@ -148,15 +159,18 @@ Diagram: `docs/diagrams/01-system-architecture.eraser`.
                  ├─ /api/v1/users/*   ─▶ auth-service
                  ├─ /api/v1/courses/* ─▶ course-service ──┐
                  ├─ /api/v1/orders/*  ─▶ order-service    │
+                 ├─ /api/v1/ai/*      ─▶ ai-service (api) │
                  └─ /hls/*            ─▶ (CloudFront)     │
                                                           │
    Kafka / MSK ──── order.paid · order.refunded ───────────┘
               ──── video.uploaded ──▶ video-transcoder ────▶ s3 buckets
+              ──── video.lifecycle ─▶ ai-service (worker) ─▶ reads s3://processed-videos
               ──── notifications ──▶ notification-service ─▶ SES/SMTP · FCM · SMS
 
    s3://raw-videos ──ObjectCreated──▶ SNS ──▶ SQS ──▶ bridge ──▶ Kafka
 
-   Postgres: schema auth · schema course · schema orders      Mongo: notifications
+   Postgres: schema auth · schema course · schema orders · schema ai (pgvector)
+   Mongo: notifications
    Redis: OTP · idempotency · rate limits · sweeper leader election
 ```
 
@@ -214,9 +228,10 @@ assumes. Diagram: `docs/diagrams/08-service-split.eraser`.
 | **OpenTelemetry** | One trace id across frontend → service → Kafka → consumer. Today a purchase crossing four processes cannot be followed | P5 |
 | **BullMQ** | A dependency imported nowhere, kept deliberately. Only earns its place if a Node service needs delayed or scheduled jobs that Kafka models badly | unscheduled |
 | **Kubernetes (EKS) + Jenkins** | `deploy/` holds a Jenkinsfile and manifests that do not yet match reality (§8) | P5 |
-| **Python + FastAPI** | `ai-service`: an API, an ingestion worker and a voice agent from one codebase | ai-service Phase 1 |
-| **pgvector** | The `vector` type for course search, in schema `ai`. An add-on to the existing Postgres, not another database | Image in use since 2 Dec 2026 (`pgvector/pgvector:pg15-trixie`); the `ai` schema arrives in ai-service Phase 1 |
-| **faster-whisper, fastembed** | Lesson speech-to-text and embeddings, run locally with no account | ai-service Phase 1 |
+| **Python + FastAPI** (uv) | `ai-service`: an API, an ingestion worker and a voice agent from one codebase | ai-service Phase 1 — built and verified 3 Dec 2026 (the API and the worker) |
+| **pgvector** | The `vector` type for course search, in schema `ai`. An add-on to the existing Postgres, not another database | Image in use since 2 Dec 2026 (`pgvector/pgvector:pg15-trixie`); schema `ai` and the extension inside it come from ai-service Phase 1 — built and verified 3 Dec 2026 |
+| **faster-whisper, fastembed** | Lesson speech-to-text and embeddings, run locally with no account. PyAV decodes the audio in process, so no FFmpeg binary is needed | ai-service Phase 1 — built and verified 3 Dec 2026 |
+| **Alembic** | Migrations for schema `ai`, hand-written, with `alembic_version` inside `ai` — `DATABASE_DESIGN.md` §3.6 | ai-service Phase 1 — built and verified 3 Dec 2026 |
 | **LiveKit Cloud + LiveKit Agents** | Voice sessions with the tutor, and its Inference gateway for the LLM, live speech-to-text and voices | ai-service Phase 2a (LLM), Phase 3 (voice) |
 | **React Flow** | The canvas of the admin agent builder | ai-service Phase 2b |
 
@@ -224,7 +239,7 @@ assumes. Diagram: `docs/diagrams/08-service-split.eraser`.
 
 | Option | Why not |
 |---|---|
-| A service mesh | Five services. The operational cost exceeds the problem |
+| A service mesh | Six services. The operational cost exceeds the problem |
 | GraphQL gateway | The clients are one web app with well-known screens. REST plus a typed client layer is less machinery |
 | Separate `payment-service` and `order-service` | Two services that would always deploy together and always fail together. One service, two aggregates |
 | A repository layer in `backend/` | Prisma's generated client already is the typed data-access layer; hand-wrapping it loses `select`/`include` narrowing. Enforce the seam with lint instead — `backend/SYSTEM_DESIGN.md` §6 |
@@ -251,6 +266,8 @@ of it.
 | `video-transcoder` | yes for HTTP; Kafka consumer group bounded by partition count | yes, up to `video.uploaded` partitions (**3** today) |
 | `order-service` | yes — outbox relay uses `FOR UPDATE SKIP LOCKED` | yes, by construction |
 | `notification-service` | yes — Redis idempotency claim per `(notificationId, channel, attempt)` | yes |
+| `ai-service` api | yes — token verified per request; the access cache is per process (60 s allow, 10 s deny) | yes |
+| `ai-service` worker | yes — the consumer only records work; jobs are claimed from Postgres with `FOR UPDATE SKIP LOCKED` and a lease | yes. The consumer is bounded by `video.lifecycle` partitions (**3**); transcription is not, since any replica claims jobs. Reconcile runs in every replica and is idempotent |
 | Postgres | no | read replicas, then split by schema |
 | Kafka | — | add partitions, then brokers |
 | Redis | no | single node is fine; nothing correctness-critical lives there |
@@ -352,13 +369,13 @@ Other services **verify** the same token with the shared secret and must never
 **issue** one. That is enforced by convention rather than by the algorithm,
 which is the honest weakness of HS256 here; **RS256 + JWKS is the recorded
 migration**, triggered when a third service needs to verify tokens.
-`order-service` and `notification-service` verify today and `ai-service` is
-designed to, so that trigger has been reached; the migration is still
-unscheduled.
+`order-service`, `notification-service` and `ai-service` (Phase 1 built and
+verified) verify today, so that trigger has been reached; the
+migration is still unscheduled.
 
 Service-to-service traffic uses API keys, not user tokens:
-`X-Internal-Api-Key` for `/api/v1/internal/*`, `X-Transcoder-Api-Key` for the
-transcoder callback. Both are exempt from the per-IP rate limiter, because
+`X-Internal-Api-Key` for `/api/v1/internal/*` (sent by `order-service` and
+`ai-service`), `X-Transcoder-Api-Key` for the transcoder callback. Both are exempt from the per-IP rate limiter, because
 service traffic must not be throttled by a browser limit.
 
 ### 7.2 Error handling
@@ -367,6 +384,9 @@ Node services: `catchAsyncError` → `ErrorHandler` → `ErrorMiddleWare`. A
 controller never writes an error response directly.
 Spring services: exceptions implement `AbstractException`, rendered by a
 `@RestControllerAdvice` `GlobalExceptionHandler`.
+`ai-service`: routes raise `AppError(ErrorCode, message)`; `errors.py` renders
+`{ success: false, error, message }`, and request validation answers 400, not
+FastAPI's 422.
 Consumers classify failures `TRANSIENT` vs `PERMANENT`, because retrying a
 missing template or a malformed address burns the DLQ budget forever.
 
@@ -381,10 +401,12 @@ missing template or a malformed address burns the DLQ budget forever.
 | Notification | `<orderId>:receipt` as `notificationId` | duplicate receipt email |
 | Enrolment | upsert on `(userId, courseId)` | at-least-once `order.paid` |
 | Transcode callback | `Video.status` state guard | redelivered `video.uploaded` |
+| Lesson ingestion | `ai.lesson_assets` upsert only when `readyAt` is newer; a removal only when not older | redelivered or out-of-order `video.lifecycle` |
+| Ingestion job | `FOR UPDATE SKIP LOCKED` claim, lease re-checked before every write | two workers on one lesson, a lapsed lease |
 
 ### 7.4 Observability
 
-Today: winston in Node, Actuator in Spring, Kafka UI on `:8080`, Mongo Express
+Today: winston in Node, Actuator in Spring, Python `logging` in `ai-service`, Kafka UI on `:8080`, Mongo Express
 on `:8081`, RedisInsight on `:5540`. **There is no metrics backend and no
 distributed tracing**, which means a purchase crossing four processes cannot be
 followed end to end. That is the gap P5 closes, and it should land before the
@@ -424,8 +446,8 @@ The target, as P5:
 | Ingress | One origin, path-routed, so the cookie keeps working and CORS stays trivial |
 | Service ports | Settle the `5000`/`5001` and `7000`/`7070` disagreements in `.env.sample` and the manifests at the same time (§2.2) |
 | Config | ConfigMaps for non-secrets, Secrets (or SSM/Secrets Manager) for keys. The AWS/LocalStack flag is the only thing that changes between environments |
-| Migrations | `prisma db push` is a dev tool. Production needs `prisma migrate deploy` for `public` and Flyway for `orders` — `DATABASE_DESIGN.md` §7 |
-| Health | `/health` exists on the transcoder; the others need liveness and readiness probes, with readiness gated on the datastore |
+| Migrations | `prisma db push` is a dev tool. Production needs `prisma migrate deploy` for `public`, Flyway for `orders` and `alembic upgrade head` for `ai`, before the processes start — `DATABASE_DESIGN.md` §7 |
+| Health | `/health` exists on the transcoder, and `ai-api` has `/api/v1/ai/health` and `/api/v1/ai/ready` (gated on Postgres); the others need liveness and readiness probes, with readiness gated on the datastore |
 | Stateful | Managed services in production: RDS, ElastiCache, MSK, DocumentDB or Atlas. The compose file stays the dev story |
 | Scaling | HPA on CPU for `frontend`/`backend`; scale-on-consumer-lag for the transcoder and the notification service |
 
@@ -438,18 +460,19 @@ buckets on each start; the files themselves are gone, so re-upload after a resta
 is a paid LocalStack feature — verified it does not survive a restart on 4.14 with
 `PERSISTENCE=1`.) None of this applies on AWS.
 
-The code switch is `LOCAL_STACK_DATA_SOURCE=false` in `backend/.env` and
-`video-transcoder/.env`. What has to exist before that flag flips:
+The code switch is `LOCAL_STACK_DATA_SOURCE=false` in `backend/.env`,
+`video-transcoder/.env` and `ai-service/.env`. What has to exist before that flag flips:
 
 | Item | What |
 |---|---|
-| **Bucket names** | Globally unique — `raw-video` / `processed-video` are certainly taken. e.g. `learnsphere-<env>-raw-video`, `learnsphere-<env>-processed-video`; set `S3_RAW_VIDEO_BUCKET` (backend + transcoder) and `S3_PROCESSED_VIDEO_BUCKET` (transcoder). |
+| **Bucket names** | Globally unique — `raw-video` / `processed-video` are certainly taken. e.g. `learnsphere-<env>-raw-video`, `learnsphere-<env>-processed-video`; set `S3_RAW_VIDEO_BUCKET` (backend + transcoder) and `S3_PROCESSED_VIDEO_BUCKET` (transcoder + ai-service). |
 | **Provisioned, not created by the app** | The backend creates buckets and sets CORS **only on LocalStack**. On AWS create both buckets up front (console, Terraform, CDK), in the same region as `AWS_REGION` — presigned URLs are signed for that region. |
 | **Raw bucket CORS** | The browser PUTs straight to it: allow `PUT`, `GET`, `HEAD` from the frontend's real origin, `AllowedHeaders: *`, expose `ETag`. Without it the upload fails in the browser while the API looks fine. |
 | **Block public access** | On for both. Nothing reads a bucket directly: uploads use presigned URLs, playback goes through the transcoder (later CloudFront with Origin Access Control). |
-| **Credentials** | In production an **IAM role** (instance profile / ECS task role / EKS IRSA) and **no** access keys in env — both services fall back to the SDK default chain when `AWS_ACCESS_KEY_ID` is unset. Static keys are only for trying AWS from a laptop. |
+| **Credentials** | In production an **IAM role** (instance profile / ECS task role / EKS IRSA) and **no** access keys in env — the backend and the transcoder fall back to the SDK default chain when `AWS_ACCESS_KEY_ID` is unset, and ai-service always uses that chain off LocalStack. Static keys are only for trying AWS from a laptop. |
 | **Backend IAM** | `s3:PutObject` on `raw/*` (presigned uploads are signed with the backend's identity, so it needs the permission it hands out); `s3:GetObject`, `s3:DeleteObject`, `s3:ListBucket` for video delete. |
 | **Transcoder IAM** | `s3:GetObject` on `raw/*`; `s3:PutObject` and `s3:GetObject` on `processed/*` (it writes HLS and streams it). |
+| **ai-service IAM** | `s3:GetObject` on `processed/*` (it reads the lowest rendition to transcribe); it writes nothing. |
 | **Lifecycle (recommended)** | Expire originals in the raw bucket after N days once transcoded; abort incomplete multipart uploads after 1 day. |
 | **SQS/SNS** | Not used at runtime today (`startSQSConsumer` is never invoked), so nothing to provision until P3. |
 

@@ -8,7 +8,8 @@ export type PlayerAction =
   | { type: 'pip' }
   | { type: 'seekPercent'; percent: number }
   | { type: 'rateStep'; direction: 1 | -1 }
-  | { type: 'seekTo'; position: 'start' | 'end' };
+  | { type: 'seekTo'; position: 'start' | 'end' }
+  | { type: 'captions' };
 
 interface KeyLike {
   key: string;
@@ -48,6 +49,8 @@ export function actionForKey(e: KeyLike): PlayerAction | null {
       return { type: 'theater' };
     case 'i':
       return { type: 'pip' };
+    case 'c':
+      return { type: 'captions' };
     case 'home':
       return { type: 'seekTo', position: 'start' };
     case 'end':

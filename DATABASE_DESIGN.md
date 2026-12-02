@@ -2,7 +2,9 @@
 
 Status: **current state verified** against `backend/prisma/schema.prisma` (the
 only Prisma schema in the repo), `docker-compose.yml` and the
-notification-service entities. **Target state and migration plan are design for
+notification-service entities. Schema `ai` is taken from
+`ai-service/migrations/versions/0001_ingestion.py` (ai-service Phase 1 built and
+verified). **Target state and migration plan are design for
 review.**
 
 This document owns the cross-service data questions: who may write what, where
@@ -38,11 +40,11 @@ reports only through the backend callback (§3.2).
 |---|---|---|---|
 | Postgres schema `public` | `backend/` | `backend/` **only** (see §3.2) | `GET /api/v1/internal/*` |
 | Postgres schema `orders` | `order-service` | `order-service` only | `GET /api/v1/orders/*`, `order.*` events |
-| Postgres schema `ai` (designed) | `ai-service` | `ai-service` only | `GET /api/v1/ai/*` |
+| Postgres schema `ai` | `ai-service` | `ai-service` only | `GET /api/v1/ai/*` |
 | MongoDB `notifications` db | `notification-service` | `notification-service` only | `GET /api/v1/notifications/*` |
 | Redis | shared, namespaced by prefix | each service, own prefix (§6) | never — ephemeral by definition |
 | S3 `raw-videos` | `backend` writes (presigned PUT by the browser), `video-transcoder` reads | — | presigned URLs |
-| S3 `processed-videos` | `video-transcoder` writes; `ai-service` reads the lowest rendition's audio for transcription (designed) | — | HLS GET (CDN, target) |
+| S3 `processed-videos` | `video-transcoder` writes; `ai-service` reads the lowest rendition's playlist and segments for transcription | — | HLS GET (CDN, target) |
 
 **Three stores, three owners, chosen for shape rather than fashion:**
 
@@ -67,17 +69,17 @@ on host port **5434** (container 5432).
   │                             Video, VideoTranscodeJob        (Prisma)
   ├── orders    order-service/  orders, payments, refunds,
   │                             order_events, webhook_events, outbox   (Flyway)
-  ├── ai        ai-service/     lesson text and its search index, conversations,
-  │                             lesson checks, agent config, traces — designed,
-  │                             not built (§3.6)                       (Alembic)
+  ├── ai        ai-service/     lesson_assets, transcript_segments, lesson_chunks,
+  │                             audit_events (Phase 1); conversations, lesson
+  │                             checks, agent config, traces later (§3.6)  (Alembic)
   └── course    course-service/ Course, Enrollment, Video — after the split (P2)
 ```
 
 Schema-per-service in one instance is a real boundary without a second
 container. Prisma's `db push` only manages `public`, so it can never touch the
-money tables; Flyway's `schemas=orders` is similarly fenced. Promoting any
-schema to its own instance later is a connection-string change, which is the
-whole point.
+money tables; Flyway's `schemas=orders` is similarly fenced, and Alembic keeps
+even its `alembic_version` table inside `ai`. Promoting any schema to its own
+instance later is a connection-string change, which is the whole point.
 
 `order-service` connects with `?currentSchema=orders` and
 `spring.jpa.hibernate.ddl-auto=validate`. **The money tables are the last place
@@ -240,14 +242,27 @@ moment.** An instructor editing the price next week must not rewrite the history
 of a completed sale, and a receipt must not break because a course row was
 deleted. It also removes the catalogue from the receipt path entirely.
 
-### 3.6 `ai` — the AI tutor's schema (designed, not built)
+### 3.6 `ai` — the AI tutor's schema
 
-Owned by `ai-service`, Alembic-managed, never touched by Prisma or Flyway. Column
+Owned by `ai-service`, **its only writer**, Alembic-managed, never touched by
+Prisma or Flyway. **Phase 1 built and verified:** migration
+`0001_ingestion` creates the schema, the `vector` extension and the four tables
+below; every other table arrives with the phase that first writes it. Column
 lists are in `ai-service/SYSTEM_DESIGN.md` §14, §26.4 and §28.
+
+**Built in Phase 1**
+
+| Table | Holds | Keys, constraints, indexes |
+|---|---|---|
+| `lesson_assets` | one row per lesson: the version ingested (`source_version` = the backend's `Video.readyAt`), its status and stage stamps; it is also the job queue (lease, attempts, `next_attempt_at`, `queued_at`) | PK `(tenant_id, video_id)`; `status` CHECK `PENDING · PROCESSING · READY · NO_AUDIO · FAILED · REMOVED`; `lesson_assets_queue_idx (status, next_attempt_at)`, `lesson_assets_course_idx (tenant_id, course_id)` |
+| `transcript_segments` | timed transcript text with Whisper's confidence: the captions | PK `(tenant_id, video_id, seq)`; FK → `lesson_assets` `ON DELETE CASCADE` |
+| `lesson_chunks` | 45–60 s search passages: text, a generated `tsvector` (`english`), `embedding ai.vector(384)` | `bigserial` PK; `UNIQUE (tenant_id, video_id, seq)`; FK → `lesson_assets` `ON DELETE CASCADE`; GIN `lesson_chunks_tsv_idx (tsv)`; `lesson_chunks_course_idx (tenant_id, course_id)` |
+| `audit_events` | admin actions (`LESSON_REPROCESS`, `RECONCILE`): actor id and role, action, entity, `before` / `after` | `bigserial` PK; `audit_events_entity_idx (tenant_id, entity_type, entity_id, created_at DESC)`; **append-only, enforced**: trigger `audit_events_append_only` raises on UPDATE or DELETE |
+
+**Designed, arriving with later phases**
 
 | Group | Tables |
 |---|---|
-| Lesson text | `lesson_assets`, `transcript_segments`, `lesson_chunks` |
 | Generated content | `lesson_summaries`, `quiz_questions`, `course_settings` |
 | Students | `conversations`, `messages`, `voice_sessions`, `quiz_attempts`, `quiz_answers` |
 | Usage | `usage_daily`, `usage_events` |
@@ -257,19 +272,34 @@ lists are in `ai-service/SYSTEM_DESIGN.md` §14, §26.4 and §28.
   is `pgvector/pgvector:pg15-trixie` since 2 Dec 2026 (the trixie build matches the
   glibc this volume's collation was recorded under) — the same major version on the same data
   volume — and the extension is created inside the schema
-  (`CREATE EXTENSION vector WITH SCHEMA ai`), so nothing appears in `public`.
+  (`CREATE EXTENSION vector WITH SCHEMA ai`, in `0001_ingestion`), so nothing appears in
+  `public`; the column type is `ai.vector`.
+- **Alembic, entirely inside `ai`.** `alembic_version` lives in schema `ai`
+  (`version_table_schema`), `migrations/env.py` creates the schema before Alembic writes
+  to it, and an `include_name` filter keeps every comparison to `ai`, so Alembic never
+  sees the backend's `public`. Migrations are hand-written with `op.execute`,
+  schema-qualified, never autogenerated: the models leave out the hand-written indexes
+  and `lesson_chunks.tsv` / `.embedding`, which `alembic check` therefore reports.
 - **No vector index.** Every search is inside one course. Postgres finds the
   course's rows by `(tenant_id, course_id)` and computes exact distances for a few
   thousand of them. An approximate index earns its place past ~50 000 chunks in
   one course.
 - **The embedding dimension is part of the schema** (`vector(384)`). Changing the
-  embedding model is a migration plus a re-embed of every lesson.
-- **It copies nothing it does not own.** Titles, lesson order and enrolment are
-  read from the catalogue owner when needed. `course_id` and `video_id` are plain
-  ids with no foreign key across schemas.
+  embedding model is a migration plus a re-embed of every lesson; ai-service refuses to
+  start with an `AI_EMBED_DIM` other than the column's width.
+- **It copies nothing it does not own.** `lesson_assets` records the facts of the
+  version it ingested (`readyAt`, `hlsMasterPath`, duration, course id), which is how a
+  new version is told from a duplicate. Titles, lesson order and enrolment are read
+  from the catalogue owner when needed. `course_id` and `video_id` are plain ids with
+  no foreign key across schemas; inside `ai`, derived rows cascade from their asset.
+- **A removed lesson leaves a tombstone.** A delete, replace or retry marks the
+  `lesson_assets` row `REMOVED` and deletes its segments and chunks in the same
+  transaction. The row keeps ids, the version and times — no text — so a replayed
+  `video.ready` for that version is recognised as a duplicate.
 - **Derived data is disposable; the rest is not.** Transcripts, chunks, summaries
   and AI-written questions can be rebuilt from the video. Conversations, attempts,
-  instructor edits and the agent config cannot, and are what a backup must cover.
+  instructor edits and the agent config cannot, and are what a backup must cover. In
+  Phase 1 everything but `audit_events` is derived.
 
 ---
 
@@ -352,6 +382,11 @@ single playlist.
 **Database rows store keys, never URLs.** Where the bytes are served from is a
 deployment decision, and it is about to change (CloudFront, P1).
 
+**`ai-service` reads, never writes.** To transcribe a lesson it reads
+`{videoId}/master.m3u8`, the lowest-bandwidth rendition's `playlist.m3u8` and that
+rendition's segments from `processed-videos`, refusing any playlist entry outside
+`{videoId}/`. It writes nothing to either bucket (Phase 1 built and verified).
+
 ---
 
 ## 8. Migrations
@@ -362,7 +397,7 @@ deployment decision, and it is about to change (CloudFront, P1).
 |---|---|---|
 | Postgres `public` | `prisma migrate` since 28 Oct 2026 (baseline `0_init`) | Migration history in git, `migrate deploy` in CI/production. The pre-baseline 2024 migration is kept in `prisma/migrations-archive/` for reference only |
 | Postgres `orders` | Flyway (planned) | Correct from the start |
-| Postgres `ai` | Alembic (designed) | One baseline migration creates the schema and the `vector` extension inside it |
+| Postgres `ai` | Alembic (ai-service Phase 1; built and verified) | `0001_ingestion` creates the schema, the `vector` extension inside it and the Phase 1 tables; `alembic_version` lives in `ai`. Written by hand, never autogenerated (§3.6). `uv run alembic upgrade head` from `ai-service/`, or `make ai` |
 | MongoDB | none | Schemaless by choice; `templates.version` carries content versioning |
 
 ### 8.2 Target
@@ -407,7 +442,10 @@ add-only; removing one breaks every row that holds it.
 | `ai.turn_traces` (designed) | 30 days | debugging has a short useful life, and a trace repeats the student's text |
 | `ai.quiz_attempts`, `ai.quiz_answers` (designed) | **indefinitely** | the learning record |
 | `ai.usage_events` (designed) | 13 months | a year of cost history plus a month to compare against |
-| `ai` transcripts, chunks, summaries (designed) | while the lesson exists | derived from the video and removed with it |
+| `ai.transcript_segments`, `ai.lesson_chunks` (Phase 1) | while that lesson version exists | derived from the lesson's audio; a delete, replace or retry removes them in the same transaction that marks the asset `REMOVED`, and a new version or an admin Reprocess drops them in the transaction that queues it |
+| `ai.lesson_assets` (Phase 1) | the `REMOVED` tombstone stays; no retention job yet | ids, the version and times, no text: it is how a replayed event is recognised |
+| `ai.audit_events` (Phase 1) | **indefinitely** | admin actions; append-only by trigger, ids and role only |
+| `ai` summaries, AI-written questions (designed) | while the lesson exists | derived from the video and removed with it |
 | `ai.agent_config_versions` (designed) | **indefinitely** | the record of what the agent was told to do, and by whom |
 
 **PII inventory** — `User.email`, `User.name`, `User.avatar`, `orders.user_email`,
@@ -425,6 +463,15 @@ an erasure a delete by user within one schema. Voice audio is never stored. The
 same text leaves the platform for the model provider on every request, and admins
 can read it in traces for 30 days; the Tutor tab says both
 (`ai-service/SYSTEM_DESIGN.md` §11.3).
+
+**Lesson transcripts** (`ai` schema, Phase 1 built and verified):
+`transcript_segments.text` and `lesson_chunks.text` are an instructor's recorded speech
+as text, so they hold whatever the lesson says, a name included. They carry no user id.
+They go with the lesson version (§9 table above): when ai-service processes its
+`video.removed`, or at the next reconcile if that event was lost. Transcription and
+embedding run inside ai-service, so in Phase 1 none of it leaves the platform, and the
+transcript is served only to viewers who can watch the lesson
+(`ai-service/SYSTEM_DESIGN.md` §11.2).
 
 **Public by design** (instructor profiles, `backend/SYSTEM_DESIGN.md` Part V):
 an instructor's `username`, `name`, `bio` and `avatar`. `email` must never reach a

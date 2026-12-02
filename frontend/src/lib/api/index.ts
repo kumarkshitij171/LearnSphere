@@ -1,6 +1,6 @@
 /** Barrel export for the API layer — import from `@/lib/api`. */
 
-export { apiClient, orderClient, notificationClient, getApiErrorMessage, getApiErrorStatus, onSessionExpired } from './client';
+export { apiClient, orderClient, notificationClient, aiClient, getApiErrorMessage, getApiErrorStatus, onSessionExpired } from './client';
 export { endpoints } from './endpoints';
 export { usersApi } from './users.service';
 export type {
@@ -59,3 +59,8 @@ export { devicesApi } from './devices.service';
 export type { DevicePlatform } from './devices.service';
 export { inboxApi } from './inbox.service';
 export type { InboxItem, InboxPage } from './inbox.service';
+
+export { aiApi } from './ai.service';
+export type { AiLessonStatus, AiLessonState, LessonTranscript, TranscriptSegment } from './ai.service';
+export { aiAdminApi } from './aiAdmin.service';
+export type { AiOverview, AiLessonsOverview, AiFailedLesson, AiReconcileResult, AiReprocessResult } from './aiAdmin.service';

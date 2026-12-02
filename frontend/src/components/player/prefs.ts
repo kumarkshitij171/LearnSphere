@@ -35,6 +35,24 @@ export function savePrefs(patch: Partial<PlayerPrefs>): void {
   }
 }
 
+const CAPTIONS_KEY = 'learnsphere.player.captions';
+
+export function loadCaptionsOn(): boolean {
+  try {
+    return window.localStorage.getItem(CAPTIONS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveCaptionsOn(on: boolean): void {
+  try {
+    window.localStorage.setItem(CAPTIONS_KEY, on ? '1' : '0');
+  } catch {
+    // a convenience, not state anyone depends on
+  }
+}
+
 const RESUME_KEY = (videoId: string) => `learnsphere.resume.${videoId}`;
 
 export function loadResume(videoId: string): number | null {

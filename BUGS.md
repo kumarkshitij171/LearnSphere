@@ -57,6 +57,9 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 | B-046 | low | backend · UX | A rate-limited sign-up or login shows "Request failed with status code 429". `authLimiter`'s `message` is a bare string (`app.ts:66`), so `getApiErrorMessage` finds no `message` field and falls back to axios's text. The verify and resend limiters already send `{ success, message }` | 2026-11-30 | open |
 | B-047 | low | video-transcoder · ABR | A low-bitrate source gets the same `BANDWIDTH` on every rung (the whiteboard lessons: 301000 on 1080p through 240p). `ladder.ts:89` caps each rung at the source's own bitrate, so on a slow link hls.js has nothing smaller to step down to. *Fix:* scale the cap by the rung's share of the source's pixels | 2026-11-30 | open |
 | B-048 | low | backend · transcoder | Replacing a lesson while its previous transcode is still running is allowed: the old job's READY report can mark the lesson READY on old or half-written renditions (and now announces `video.ready` for it), and can leave stale higher rungs behind. *Unverified* — found reading `requeueVideo` for ai-service Phase 0 | 2026-12-02 | open |
+| B-049 | medium | ai-service · security | `GET /api/v1/ai/lessons/{videoId}/transcript` has no burst limit, and every request makes one `X-Internal-Api-Key` catalogue lookup that the backend's per-IP limiter exempts, so an anonymous caller can push unthrottled lookups through it. Ingestion itself is no longer amplified (one row per lesson version; a foreign `X-Tenant-Id` is 400) | 2026-12-03 | open |
+| B-050 | low | ai-service · memory | A lesson's audio is decoded whole into memory (about 0.35 GB per hour of audio at peak, before Whisper's own copies) and nothing caps a lesson's length, so a very long upload can OOM-kill the worker; a hard kill skips the lease release, so co-running jobs wait out their lease | 2026-12-03 | open |
+| B-051 | low | backend · validation | The upload confirm body's `duration` is unchecked (`Number(duration)` in `confirmVideoUpload`, no Joi schema): a non-number fails as a 500, and any whole number up to int4 seconds is stored and shown until the transcoder's ffprobe value replaces it, which a WebM without a duration never does | 2026-12-03 | open |
 
 ### Detail
 
@@ -96,6 +99,22 @@ puts `aria-hidden` on the whole cover; the course page renders its play / log-in
 they vanish from the accessibility tree (found while recording: `getByRole('button')` could not see it).
 *Fix:* keep `aria-hidden` on the decorative image and title only, and render the overlay controls
 outside it.
+
+**B-049 — transcript route unthrottled.** `ai-service/src/ai_service/api/lessons.py` calls
+`CatalogueClient.get_lesson` on every request, before the access check, and the backend exempts the internal key
+from its per-IP limit (`backend/app.ts`). Found by the Phase 1 review. *Fix:* the burst limiter that Phase 2a brings
+(`limits/burst.py`, Redis, fails open, `ai-service/SYSTEM_DESIGN.md` §12) also guards this route, or a short
+per-process cache of lesson lookups.
+
+**B-050 — whole-lesson decode.** `decode_pcm` (`ai-service/src/ai_service/ingest/audio.py`) builds one float32 array of
+the whole lesson. Found by the Phase 1 review; Phase 1's lessons are minutes long. *Fix:* refuse a lesson over a set
+length as a permanent failure with its own error code, or transcribe in windows. Phase 5's load check on a one-hour
+lesson measures it first.
+
+**B-051 — unchecked confirm duration.** `backend/controllers/videoUpload.controller.ts:134`. Found by the ai-service
+Phase 1 review: a duration over about 24 days overflowed ai-service's millisecond column and stalled its consumer;
+ai-service now stores such a duration as unknown, so only the backend's own display and 500 remain. *Fix:* a Joi
+schema for the confirm body in `utils/validation.ts` (`duration` an integer from 0 to a day, say), as `updateVideoSchema` does.
 
 **B-048 — replace during a transcode.** `confirmReplacement` (`backend/controllers/videoUpload.controller.ts`) does not
 check the lesson's status, and `requeueVideo` clears `{videoId}/` in the processed bucket before the new job starts, while the

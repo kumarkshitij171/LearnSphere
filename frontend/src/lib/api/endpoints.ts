@@ -52,6 +52,16 @@ export const endpoints = {
     list: `${API_PREFIX}/notifications/inbox`,
     read: `${API_PREFIX}/notifications/inbox/read`,
   },
+  // ai-service paths (aiClient)
+  ai: {
+    transcript: (videoId: string) => `${API_PREFIX}/ai/lessons/${videoId}/transcript`,
+    lessonStatuses: (courseId: string) => `${API_PREFIX}/ai/courses/${courseId}/lessons/status`,
+  },
+  aiAdmin: {
+    overview: `${API_PREFIX}/ai/admin/overview`,
+    reprocess: (videoId: string) => `${API_PREFIX}/ai/admin/lessons/${videoId}/reprocess`,
+    reconcile: `${API_PREFIX}/ai/admin/reconcile`,
+  },
   adminUiConfig: {
     root: `${API_PREFIX}/admin/ui-config`,
     schema: `${API_PREFIX}/admin/ui-config/schema`,

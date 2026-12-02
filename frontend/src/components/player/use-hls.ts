@@ -29,6 +29,8 @@ export interface HlsState {
   native: boolean;
   /** bumps on every (re)attach, so callers can re-apply state after a retry */
   generation: number;
+  /** bumps each time hls.js attaches to the video (a retry, a media-error recovery), which clears every text track's cues */
+  attachments: number;
 }
 
 /**
@@ -44,6 +46,7 @@ export function useHls(videoRef: RefObject<HTMLVideoElement>, src: string, prefe
   const [error, setError] = useState<string | null>(null);
   const [native, setNative] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [attachments, setAttachments] = useState(0);
   // read once per source: changing the preference mid-stream is done through setLevel
   const preferred = useRef(preferredHeight);
   preferred.current = preferredHeight;
@@ -86,6 +89,7 @@ export function useHls(videoRef: RefObject<HTMLVideoElement>, src: string, prefe
         }
       });
       hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => setActive(data.level));
+      hls.on(Hls.Events.MEDIA_ATTACHED, () => setAttachments((n) => n + 1));
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal) return;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && !recoveredNetwork) {
@@ -138,5 +142,5 @@ export function useHls(videoRef: RefObject<HTMLVideoElement>, src: string, prefe
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
-  return { levels, selected, active, setLevel, error, retry, native, generation: attempt };
+  return { levels, selected, active, setLevel, error, retry, native, generation: attempt, attachments };
 }

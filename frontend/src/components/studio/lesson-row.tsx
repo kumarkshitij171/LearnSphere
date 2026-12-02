@@ -12,7 +12,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { LessonThumbnail } from '@/components/lesson-thumbnail';
-import type { CourseVideo } from '@/lib/api';
+import { AiStatusChip } from '@/components/studio/ai-status-chip';
+import type { AiLessonState, CourseVideo } from '@/lib/api';
 import { lessonLength } from '@/lib/format';
 import { failureCopy, isProcessing } from '@/lib/lesson-status';
 import { cn } from '@/lib/utils';
@@ -38,12 +39,15 @@ export function LessonRow({
   index,
   actions,
   alwaysFree = false,
+  ai,
 }: {
   video: CourseVideo;
   index: number;
   actions: LessonActions;
   /** the course's first ready lesson: free for everyone, automatically */
   alwaysFree?: boolean;
+  /** its captions in ai-service; absent until picked up, or when ai-service is unreachable */
+  ai?: AiLessonState | undefined;
 }) {
   const ready = video.status === 'READY';
   const failed = video.status === 'FAILED';
@@ -87,7 +91,7 @@ export function LessonRow({
         ) : null}
       </LessonThumbnail>
 
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-1 sm:min-w-28">
         <p className="truncate font-medium">{video.title}</p>
         {failed && failure ? (
           <p className="line-clamp-2 text-sm text-danger/90">{failure.message}</p>
@@ -107,8 +111,10 @@ export function LessonRow({
         )}
       </div>
 
-      <div className="hidden shrink-0 items-center gap-1.5 sm:flex">
+      {/* badges wrap rather than squeeze the title out when the row is narrow */}
+      <div className="hidden flex-wrap items-center justify-end gap-1.5 sm:flex">
         {video.isPreview || alwaysFree ? <Badge tone="primary">Free preview</Badge> : null}
+        {ready && ai ? <AiStatusChip state={ai} /> : null}
         {ready ? (
           <Badge tone="success" dot>Ready</Badge>
         ) : failed ? (

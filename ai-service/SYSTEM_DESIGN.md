@@ -1,7 +1,7 @@
 # AI Service — System Design
 
-Status: **Phases 0 and 1 agreed (2 Dec 2026). Phase 0 built and verified on
-`feat/ai-service` (2 Dec 2026); Phase 1 next.**
+Status: **Phases 0 and 1 agreed (2 Dec 2026), built and verified on `feat/ai-service`
+(Phase 0 on 2 Dec, Phase 1 on 3 Dec 2026). Phase 2a is next, once its decisions are settled.**
 Phases 2a–5 and Parts IV–V are still for review: their decisions (D6, D10, D12–D16) and
 the rest of §19 are settled when those phases start.
 Owner: LearnSphere platform. Ports `8087` (API) and `8088` (voice agent health).
@@ -138,6 +138,10 @@ brain, and scale independently:
 | `worker` | `uv run ai-worker` | Kafka consumer, job runner, reconcile; transcription and generation | CPU (whisper) |
 | `agent` | `uv run ai-agent start` | LiveKit Agents worker; joins voice rooms on dispatch | concurrent voice sessions |
 
+**As built (Phase 1):** `api` and `worker`; `agent` arrives with Phase 3. Both run from
+`ai-service/` after `uv run alembic upgrade head`, or together with `make ai` from the
+root, which migrates schema `ai` first.
+
 ## 4. The product surface
 
 **Student** (full access only, D9 — captions excepted):
@@ -231,6 +235,18 @@ JSON, additive-only.
   lesson is eventually ingested. A lost `video.removed` is caught by the same sweep: a
   lesson absent from the catalogue is marked removed.
 - Consumer group `ai-service`, commit after the job row is written.
+- **As built (Phase 1):** offsets are committed per batch (up to 100 records) once every
+  row in it is written; a Postgres outage (a connection error) holds the batch and retries
+  every 5 s rather than skip it. Any other record that cannot be written is logged and
+  skipped — not JSON, failing the schema (ids must match the api's patterns, since a video
+  id also names the job's work dir), refused by Postgres, or hitting a bug — and reconcile
+  repairs whatever it described. A duration the `integer` column cannot hold (or NaN,
+  Infinity, negative) is stored as unknown. A commit refused because the group rebalanced
+  is logged and the batch is delivered again, which is idempotent; a Kafka failure restarts
+  the consumer, not the worker. Other event types are ignored; a missing `tenantId`
+  means `DEFAULT_TENANT`, and an event for any other tenant is ignored, as the api refuses
+  one (§11.1): its work could never be served or reconciled. A new group starts from the earliest offset, which
+  is safe because a replayed `video.ready` is a duplicate by version (§7.1).
 
 ### 6.2 Internal API — called (backend Part VI)
 
@@ -257,6 +273,13 @@ Lesson shape (both lesson routes):
 backend with the same rule its playback route uses: `ANYONE` for the first lesson of a
 published course (logged out included), `LOGGED_IN` for an instructor-picked preview,
 `null` otherwise. This service applies the fact and never re-derives it.
+
+**As built (Phase 1):** the timeout is `CATALOGUE_TIMEOUT_SECONDS` (3). Reconcile walks
+`?status=READY&cursor=&limit=500` (the backend's largest page) with no `courseId`; nothing
+calls the per-course list yet. A 404 means absent. Any other status, a timeout, or a body
+that is not JSON or no longer matches these shapes is `CatalogueUnavailable`: the api
+fails closed (`503`), reconcile retries a minute later, and a transcription goes ahead
+without its prompt (§7.3).
 
 ### 6.3 REST API — served
 
@@ -290,6 +313,13 @@ message }` (§16). Bodies in §15.
 | `GET /health`, `GET /ready` | none | liveness; readiness checks Postgres |
 
 "access" = enrolled, the course's instructor, or admin (§11.2).
+
+**As built (Phase 1):** the routes served are the transcript, `/courses/:courseId/lessons/status`,
+`/admin/overview` (its lessons group), `/admin/lessons/:videoId/reprocess`,
+`/admin/reconcile`, `/health` and `/ready` — all under the prefix, so liveness is
+`/api/v1/ai/health`. FastAPI's OpenAPI page is at `/api/v1/ai/docs`. A path id must
+match `[A-Za-z0-9_-]{1,64}` (else `400`) before the catalogue is asked anything. Bodies
+are in §15.
 
 ### 6.4 LiveKit — the room contract
 
@@ -348,6 +378,45 @@ keeps (§7.4).
 - **Retries**: transient failures back off 1 min, 5 min, 30 min; after 3 attempts the
   asset is FAILED with an error code and shows in Studio and the admin reprocess list.
 
+**As built (Phase 1)** — the rules above hold; these are the refinements:
+
+- **Queue order.** `lesson_assets.queued_at` (§14.1) is stamped whenever a version joins
+  the queue: new, re-indexed or reprocessed. Runners claim the oldest due row first
+  (`next_attempt_at`, else `queued_at`), and the admin Overview's "oldest waiting" is the
+  oldest `queued_at` among PENDING and PROCESSING rows. `updated_at` moves on every claim
+  and stage, so it cannot say how long a lesson has waited.
+- **Read repair.** `GET /lessons/:videoId/transcript` queues a READY lesson that has no
+  asset, or whose asset holds an older version, so a lost `video.ready` is repaired by
+  the first viewer's request instead of the next reconcile; that viewer sees PENDING, and
+  the worker finds the row on its next poll (10 s). Reconcile stays the guarantee.
+- **Removal.** Every `video.removed` reason, and both reconcile outcomes, mark the asset
+  REMOVED and delete its segments and chunks in one transaction (§7.4). A removal never
+  touches a newer version: the consumer compares the event's `occurredAt` with the stored
+  `readyAt`, reconcile and the job runner the version they saw, so a replace whose new
+  version was queued first (by reconcile or a read) survives its late `video.removed`.
+- **Before transcribing**, the job reads the lesson again: no longer READY, or gone →
+  REMOVED; a newer `readyAt` → that version is queued and this run dropped; catalogue
+  down → transcribed without its prompt (§7.3).
+- **Lease.** Renewed every third of `AI_WORKER_LEASE_MINUTES` while the job runs, so a long
+  transcription is never reclaimed mid-run; only a crashed worker's job waits out the
+  lease. A worker that is stopped hands its job back at once without counting the
+  attempt. Every write re-checks that the job still holds the row for the same version,
+  so a run whose lesson changed underneath it (a removal, a new version, Reprocess) drops
+  its work.
+- **Retries.** Four attempts in all — the first, then one after each of the three delays —
+  then `FAILED / GAVE_UP`. A lesson claimed more often than that (its worker keeps dying
+  on it) is `GAVE_UP` at the next claim. `SOURCE_MISSING` and `CORRUPT_MEDIA` fail at once
+  (§16).
+- **Wake-up.** The consumer and reconcile wake the runners when they queue work; otherwise
+  each runner polls every 10 s.
+- **GENERATE** is not built, and neither is `AI_GENERATION_ENABLED`: both arrive with
+  Phase 2a. The `generated_at` column already exists.
+- **Reconcile** runs when the worker starts and every `AI_RECONCILE_INTERVAL_MINUTES`; a run
+  that fails (catalogue or Postgres down) is retried a minute later. Each worker process
+  runs its own, which is idempotent, so a second replica only repeats the work. It also
+  re-queues READY lessons indexed by older code or another embedder (§20.1), keeping their
+  transcripts. `POST /admin/reconcile` runs the same sweep in the api process.
+
 ### 7.2 Audio (D4)
 
 1. Read `{videoId}/master.m3u8` from `S3_PROCESSED_VIDEO_BUCKET`; pick the variant with
@@ -359,6 +428,19 @@ keeps (§7.4).
    no captions and no quiz; the tutor still knows its title.
 5. Temp dir removed in `finally`; a startup sweep clears dirs older than an hour (the
    transcoder's pattern).
+
+**As built (Phase 1):** step 2 downloads eight segments at a time in a task group, so the first
+failure (a missing segment) stops the rest. Step 3 runs in process, without the ffmpeg CLI and
+without a WAV file. `decode_pcm` (`ingest/audio.py`) opens the joined MPEG-TS with PyAV, decodes its first
+audio stream, resamples it to 16 kHz mono 16-bit and hands Whisper float32 samples, about
+230 MB per hour of lesson. PyAV's wheel bundles FFmpeg's libraries, so no system FFmpeg is
+needed. It calls PyAV directly rather than faster-whisper's `decode_audio`, which passes
+PyAV 19 an argument it no longer accepts and failed every job. A damaged packet is skipped,
+costing milliseconds of audio rather than the lesson; a file PyAV cannot open is
+`CORRUPT_MEDIA`. Steps 1–2 refuse a playlist entry that is absolute or resolves outside
+`{videoId}/`, and more than 10 000 segments (`CORRUPT_MEDIA`); downloads run 8 at a time
+into `AI_WORK_DIR`. A track that decodes to no samples is `NO_AUDIO` too, and so is a
+transcript in which Whisper hears no speech (§7.3).
 
 ### 7.3 Transcribe → index → generate
 
@@ -377,6 +459,17 @@ multiple-choice question from its passage without seeing the key, and a mismatch
 discards the question; a key point with no support near its time is dropped. Fewer than
 4 surviving questions means the lesson offers no check.
 
+**As built (Phase 1):** TRANSCRIBE and INDEX only. One Whisper model serves every job runner,
+with `num_workers` = `AI_WORKER_CONCURRENCY` so their calls run side by side rather than in
+turn. Whisper runs with `vad_filter` (its bundled Silero VAD) and beam size 5; the prompt is the course title, lesson title and
+description joined and cut at 400 characters; a segment's `confidence` is
+`exp(avg_logprob)`; segment times are clamped to the lesson's duration plus 1 s, because
+the backend reports whole seconds. A transcript with no segments makes the lesson
+`NO_AUDIO`. The chunker keeps the sizes and the one-segment overlap above, except that a
+passage never holds only the previous one's last segment: when that segment cannot grow
+into a passage of its own (it already reaches 45 s, or it and the next exceed 60 s), the
+next passage starts after it. The pause rule and the embedder text of §20.1 are not built yet.
+
 ### 7.4 When content changes
 
 | Event | AI-written rows | Instructor-written or edited rows |
@@ -388,6 +481,13 @@ discards the question; a key point with no support near its time is dropped. Few
 Course deletion deletes every lesson, so the backend publishes `video.removed` for each
 (its Part VI).
 
+**As built (Phase 1):** nothing is instructor-written yet, so all three removals delete the
+transcript and chunks alike and keep the asset as a REMOVED tombstone; its version is what
+makes a replayed `video.ready` a duplicate. Reconcile and read repair have just seen the
+version READY in the catalogue, so they also revive a tombstone of that very version (one
+left by a removal whose clock ran ahead); the consumer never does. The kept-and-stale rule
+applies from Phase 2a, when a summary can be edited.
+
 ## 8. The tutor
 
 ### 8.1 Captions and transcript
@@ -396,6 +496,12 @@ Course deletion deletes every lesson, so the backend publishes `video.removed` f
 The player builds WebVTT from the segments into a `Blob` URL for a `<track>`; the
 Transcript tab renders the same segments (D5). While a lesson is still processing it
 returns `status: PROCESSING` and the UI says so.
+
+**As built (Phase 1):** `status` is READY as soon as a transcript exists — also while the
+lesson is re-indexed, or if indexing later fails — so captions never wait on search. It is
+PENDING when no live asset matches the lesson's current `readyAt`; a missing or older one
+is queued by that request (§7.1). `summary` is `null` until Phase 2a. Responses carry
+`Cache-Control: private, no-store`.
 
 ### 8.2 What the model sees on each typed turn
 
@@ -572,6 +678,10 @@ then the `access_token` cookie. Tenant from `X-Tenant-Id`, default `learnsphere`
 Missing secret → the process refuses to start. **This service never issues an access
 token** — only LiveKit room tokens, signed with the LiveKit secret.
 
+**As built (Phase 1):** `auth/jwt.py`, with `nbf` honoured when present and tokens over
+8 KB refused. A malformed `Authorization` header is 401 rather than a fall back to the
+cookie. `X-Tenant-Id`, when sent, must name `DEFAULT_TENANT`, else 400: the backend's catalogue has no tenants yet, so it cannot vouch for a lesson under another one, and each made-up tenant would queue its own transcription of the same free lesson.
+
 ### 11.2 Who may use what
 
 ```
@@ -598,6 +708,11 @@ lesson's text gives nothing away, and captions cost nothing to serve. The Transc
 tab, the tutor and the lesson check stay full-access only.
 Messages, threads and attempts are readable by their owner only; a foreign id returns
 404, not 403, so its existence is not confirmed (the order-service rule).
+
+**As built (Phase 1):** `catalogue/access.py`. The cache is per process and capped at
+10 000 entries. A free preview is decided from the lesson lookup alone, before any
+enrolment call. Studio status is the course's instructor or an admin, the course read
+from `/internal/courses/:courseId`; the admin routes need role ADMIN.
 
 ### 11.3 Where data goes
 
@@ -651,22 +766,29 @@ change them without a deploy.
 
 ```
 ai-service/
-  pyproject.toml  uv.lock  .env.sample  README.md  CLAUDE.md  SYSTEM_DESIGN.md
-  alembic.ini  migrations/                         # Alembic, schema `ai`
+  pyproject.toml  uv.lock  requirements.txt  .python-version  .env.sample
+  README.md  CLAUDE.md  SYSTEM_DESIGN.md
+  alembic.ini  migrations/                         # Alembic, schema `ai` (its version table too)
   config/  agent-config.schema.json  agent-config.default.json   # contract + seed (§26)
   src/ai_service/
     config.py                 # pydantic-settings; fails fast on missing required keys
     api_main.py               # FastAPI factory → `ai-api`
     worker_main.py            # consumer + job runner + reconcile → `ai-worker`
     agent_main.py             # LiveKit AgentServer → `ai-agent`
-    errors.py                 # AppError(code, status, message) + handlers
+    state.py                  # AppState: what the api's handlers share
+    errors.py                 # AppError(code, message), status per code, + handlers
+    captions.py               # the status a viewer sees (§8.1)
+    log.py  waits.py          # logging setup; sleep-or-stop for the worker's loops
     auth/        jwt.py  context.py  deps.py        # verifier, RequestContext, FastAPI deps
-    catalogue/   client.py  access.py               # internal API (httpx), access() + TTL cache
+    catalogue/   client.py  access.py  schemas.py   # internal API (httpx), access() + TTL cache
     db/          engine.py  models.py  repos/       # SQLAlchemy 2 async + asyncpg
+                 repos/  assets.py  transcripts.py  audit.py      # assets.py is the job queue
     ingest/      consumer.py  jobs.py  reconcile.py
-                 audio.py                            # processed bucket → 16 kHz mono wav
+                 events.py  lifecycle.py             # the topic's events; what each means for an asset
+                 storage.py                          # S3 client: LocalStack or AWS
+                 audio.py                            # processed bucket → 16 kHz mono samples (PyAV)
                  transcribe.py                       # Transcriber protocol; WhisperTranscriber
-                 chunk.py  embed.py                  # Embedder protocol; FastEmbedEmbedder
+                 chunk.py  embed.py  types.py        # Embedder protocol; FastEmbedEmbedder
                  generate.py                         # summary + question bank
     llm/         factory.py                          # config → livekit `llm.LLM`
                  structured.py                       # tool-call output + pydantic validation
@@ -684,15 +806,29 @@ ai-service/
     evals/       cases.py  runners.py  scoring.py    # §24
     api/         lessons.py  conversations.py  voice.py  quiz.py  instructor.py  health.py
                  admin.py  admin_config.py  admin_traces.py  playground.py
+                 deps.py  schemas.py                 # shared FastAPI deps; camelCase bodies
   tests/  unit/  integration/  evals/                # eval cases and seeded transcripts
+          factories.py                               # tokens and settings for tests
 ```
+
+**As built (Phase 1):** the files Phase 1 needs exist — `config.py`, the two entry
+points, `state.py`, `errors.py`, `captions.py`, `log.py`, `waits.py`, `auth/`,
+`catalogue/`, `db/`, `ingest/` except `generate.py`, and `api/` `deps`, `schemas`,
+`lessons`, `instructor`, `health`, `admin` — plus `tests/`. The modules the first draft
+of this tree lacked (`state`, `captions`, `log`, `waits`, `catalogue/schemas`, the three
+repos, `ingest/events`, `lifecycle`, `storage`, `types`, `api/deps`, `schemas`) have been
+added to it; `lifecycle.py` is shared by the consumer, reconcile and the transcript
+route. `requirements.txt` is `uv export` of the lock. Everything else in the tree arrives
+with its phase.
 
 **The seams** — each is one interface with one implementation today:
 
 | Interface | Today | Later |
 |---|---|---|
-| `Transcriber.transcribe(wav) -> list[Segment]` | faster-whisper `small.en` | a multilingual model for Hindi; a hosted STT |
-| `Embedder.embed_documents / embed_query` | fastembed bge-small-en-v1.5 | a multilingual or hosted embedder (re-embed job) |
+| `Transcriber.transcribe(audio, prompt) -> list[Segment]` | faster-whisper `small.en`, on 16 kHz float32 samples (as built; the design said a wav) | a multilingual model for Hindi; a hosted STT |
+| `Embedder.embed_documents / embed_query` | fastembed bge-small-en-v1.5; Phase 1 has `embed_documents` only, `embed_query` arrives with retrieval | a multilingual or hosted embedder (re-embed job) |
+| `LessonAudio.load(master_key, workdir)` (as built) | `AudioSource`: the processed bucket (§7.2) | — tests use a fake |
+| `Catalogue` (as built): `get_lesson`, `list_ready_lessons`, `get_course`, `is_enrolled` | `CatalogueClient` over the internal API | `course-service` after the split: one base URL (§2) |
 | `llm.factory.chat_model(name)`, given the model a node or worker names in the agent config | `livekit.agents.inference.LLM(model)` | `livekit.plugins.anthropic.LLM(model="claude-…")` behind `AI_LLM_PROVIDER=anthropic` |
 
 Nothing in `agent/`, `tutor/`, `quiz/` or `voice/` imports a concrete model class, and
@@ -704,6 +840,18 @@ Every table has `tenant_id text not null`. Times are `timestamptz`, durations in
 milliseconds. The first migration runs `CREATE SCHEMA IF NOT EXISTS ai` and
 `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA ai` (D8).
 
+**As built (Phase 1):** that migration is `0001_ingestion`. It creates the schema, the
+extension, the three tables of §14.1 and `audit_events` (§14.4); every other table
+arrives with the phase that first writes it. `alembic_version` lives in schema `ai` too
+(`version_table_schema`), and `migrations/env.py` creates the schema before Alembic
+writes it, so nothing this service owns lands in `public`. `env.py` also restricts Alembic
+to schema `ai` (`include_schemas` with an `include_name` filter), so a comparison never
+sees the backend's `public`. Migrations are still written by hand with `op.execute`,
+schema-qualified, never autogenerated: the models leave out the hand-written indexes and
+`lesson_chunks.tsv` / `.embedding`, so `alembic check` reports those as differences.
+Offline (`--sql`) runs are refused. Apply with `uv run alembic upgrade head` from
+`ai-service/`, or `make ai`.
+
 ### 14.1 Ingestion
 
 ```sql
@@ -712,6 +860,7 @@ lesson_assets (
   source_version timestamptz not null,       -- readyAt
   hls_master_path text, duration_ms int,
   status text not null,                      -- PENDING|PROCESSING|READY|NO_AUDIO|FAILED|REMOVED
+  queued_at timestamptz,                     -- as built: when this version joined the queue
   transcript_at, indexed_at, generated_at timestamptz,
   index_version int, embedding_model text,   -- reconcile re-indexes when the code's is newer
   attempts int default 0, next_attempt_at timestamptz,
@@ -734,6 +883,14 @@ lesson_chunks (
 )  -- GIN (tsv); btree (tenant_id, course_id). No vector index: searches are exact,
    -- inside one course (D11, §20.2)
 ```
+
+**As built (Phase 1):** `queued_at` is new: the queue's order and the Overview's "oldest
+waiting" (§7.1). `status` is a CHECK over its six values. Segments and chunks reference
+`lesson_assets (tenant_id, video_id)` with `ON DELETE CASCADE`, so no derived row can
+outlive its asset; a removal keeps the asset as a REMOVED tombstone (§7.4) and deletes
+the derived rows itself. Segment and chunk `seq` start at 1. Index names:
+`lesson_assets_queue_idx`, `lesson_assets_course_idx`, `lesson_chunks_tsv_idx`,
+`lesson_chunks_course_idx`.
 
 ### 14.2 Generated content
 
@@ -812,6 +969,20 @@ audit_events (id bigserial primary key, tenant_id, actor_id text, actor_role tex
   -- append-only; written in the same transaction as the change (REVIEW.md §8)
 ```
 
+**As built (Phase 1):** `audit_events` ships in `0001_ingestion`, ahead of the usage
+tables, with `actor_id`, `entity_type` and `entity_id` not null and an index on
+`(tenant_id, entity_type, entity_id, created_at desc)`. Append-only is enforced, not only
+intended: a trigger (`audit_events_append_only`) raises on any UPDATE or DELETE. TRUNCATE is
+left to the database owner, as is dropping the trigger: the guard is against the
+application rewriting history, not against an operator. Rows hold
+ids and role, never a name or email. `LESSON_REPROCESS` is written in the transaction that
+requeues the lesson. `RECONCILE` cannot be: the sweep is many small idempotent
+transactions, so its row is written when the run ends, with its counts (`scanned`,
+`queued`, `reindexed`, `removed`) as `after`; if the catalogue failed partway, the counts
+so far plus `"error": "CATALOGUE_UNAVAILABLE"`, because the lessons it had queued by then
+stay queued. Only an admin's run is audited; the worker's scheduled runs
+have no actor and are logged instead.
+
 The agent config's three tables are in §26.4 and `turn_traces` in §28.
 
 ### 14.5 Retrieval query
@@ -878,6 +1049,28 @@ type Question = { id, kind: 'MCQ'|'SHORT', prompt, options?: { id: string, text:
 { kind, prompt, options?, correctOption?, markingGuide?, explanation?, sourceStartMs? }
 ```
 
+**As built (Phase 1):** the transcript body is as above with `summary: null` until
+Phase 2a. Four bodies this section lacked:
+
+```ts
+// GET /courses/:courseId/lessons/status — instructor, admin
+{ lessons: { videoId: string, status: 'PENDING'|'PROCESSING'|'READY'|'NO_AUDIO'|'FAILED',
+             errorCode: string | null,          // FAILED only
+             updatedAt: string }[] }           // assets in creation order, at most 1 000;
+                                                // a lesson not yet picked up is absent
+
+// GET /admin/overview — Phase 1 has the lessons group only (§29)
+{ lessons: { counts: { pending, processing, ready, noAudio, failed },
+             oldestWaitingSince: string | null, // oldest queued_at, PENDING or PROCESSING
+             failedLessons: { videoId, courseId, title: string | null, errorCode,
+                              errorMessage, attempts, updatedAt }[] } }
+                                                // newest 50; titles from the catalogue, best effort
+
+// POST /admin/lessons/:videoId/reprocess → { videoId, status: 'PENDING' }
+//   404 before the worker has seen the lesson; 409 LESSON_NOT_READY once it is REMOVED
+// POST /admin/reconcile → { scanned, queued, reindexed, removed }
+```
+
 ## 16. Error classification
 
 | Code | Status | When |
@@ -897,17 +1090,28 @@ type Question = { id, kind: 'MCQ'|'SHORT', prompt, options?: { id: string, text:
 | `RATE_LIMITED` | 429 | burst limit; `Retry-After` |
 | `CATALOGUE_UNAVAILABLE` | 503 | backend internal API unreachable (access cannot be decided — fail closed) |
 | `UPSTREAM_UNAVAILABLE` | 503 | model gateway error or timeout |
+| `INTERNAL` | 500 | as built: anything unexpected; logged, and the body says only "Something went wrong" |
+
+Phase 1 raises `AUTH`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION` (FastAPI's 422 included,
+answered as 400), `LESSON_NOT_READY`, `CATALOGUE_UNAVAILABLE` and `INTERNAL`.
 
 **Worker classification**
 
 | Failure | Class | Result |
 |---|---|---|
-| S3 or network error, gateway 5xx or 429, backend 5xx | transient | retry with backoff (§7.1) |
+| S3 or network error, gateway 5xx or 429, backend 5xx — as built, any error not classified below | transient | retry with backoff (§7.1) |
+| transient on all four attempts, or a worker that keeps dying on the lesson (as built) | permanent | `FAILED / GAVE_UP` |
 | the READY lesson's processed playlist or a segment is missing (404) | permanent | `FAILED / SOURCE_MISSING` at once; Reprocess after the transcoder rebuilds it |
-| no audio stream | terminal | `NO_AUDIO` |
-| ffmpeg cannot read the segments | permanent | `FAILED / CORRUPT_MEDIA` |
-| lesson unknown to the catalogue | terminal | `REMOVED` |
+| no audio stream; as built, also no samples or no speech heard | terminal | `NO_AUDIO` |
+| PyAV cannot decode the segments, or a playlist is malformed: no variant, no segments, more than 10 000, an entry outside `{videoId}/` (as built; the design said ffmpeg) | permanent | `FAILED / CORRUPT_MEDIA` |
+| lesson unknown to the catalogue, or (as built) no longer READY | terminal | `REMOVED` |
+| the asset changed during the run: a removal, a newer version, Reprocess (as built) | — | the run's writes are dropped; the newer state stands |
 | generation output invalid twice | permanent for that stage | `FAILED / GENERATION_INVALID`; transcript and index stay usable |
+
+`GAVE_UP` is the transcoder's word for the same outcome. "No longer READY" joins
+"unknown" because a lesson being replaced looks the same, and its new version is queued
+when it arrives. The catalogue being down is not a failure: the lesson is transcribed
+without its prompt (§7.3).
 
 ## 17. Configuration
 
@@ -915,10 +1119,12 @@ type Question = { id, kind: 'MCQ'|'SHORT', prompt, options?: { id: string, text:
 
 | Key | Default | Notes |
 |---|---|---|
+| `HOST` | `0.0.0.0` | api bind address (as built) |
 | `PORT` | `8087` | api |
-| `AI_AGENT_HTTP_PORT` | `8088` | the agent worker's own health port; its default (8081) collides with mongo-express |
-| `DATABASE_URL` | `postgresql+asyncpg://testUser:…@localhost:5434/testDB` | `search_path=ai` |
-| `REDIS_URL` | `redis://:local@localhost:6379/0` | burst limits; key prefix `ai:` |
+| `LOG_LEVEL` | `INFO` | both processes (as built) |
+| `AI_AGENT_HTTP_PORT` | `8088` | the agent worker's own health port; its default (8081) collides with mongo-express. Phase 3 |
+| `DATABASE_URL` | `postgresql+asyncpg://testUser:…@localhost:5434/testDB` | `search_path=ai`. As built: required, no default in code (the value is in `.env.sample`); the engine sets `search_path=ai` on each connection, not the URL |
+| `REDIS_URL` | `redis://:local@localhost:6379/0` | burst limits; key prefix `ai:`. Phase 2a |
 | `KAFKA_BROKERS` | `localhost:9092` | |
 | `KAFKA_GROUP_ID` | `ai-service` | |
 | `KAFKA_TOPIC_VIDEO_LIFECYCLE` | `video.lifecycle` | |
@@ -926,22 +1132,32 @@ type Question = { id, kind: 'MCQ'|'SHORT', prompt, options?: { id: string, text:
 | `ACCESS_TOKEN_COOKIE` | `access_token` | |
 | `INTERNAL_API_KEY` | — required | must match `backend/.env` |
 | `CATALOGUE_BASE_URL` | `http://localhost:5000` | |
+| `CATALOGUE_TIMEOUT_SECONDS` | `3` | as built: the internal API's timeout (§6.2) |
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000` | credentials allowed |
 | `DEFAULT_TENANT` | `learnsphere` | |
-| `LOCAL_STACK_DATA_SOURCE`, `LOCALSTACK_ENDPOINT`, `AWS_REGION` | as the other services | |
+| `LOCAL_STACK_DATA_SOURCE`, `LOCALSTACK_ENDPOINT`, `AWS_REGION` | as the other services | as built: `false`, `http://localhost:4566`, `us-east-1`; `.env.sample` sets `true`. Real AWS takes the SDK's default credential chain |
 | `S3_PROCESSED_VIDEO_BUCKET` | `processed-video` | read-only |
 | `AI_WHISPER_MODEL` | `small.en` | `base.en` if CPU time disappoints |
 | `AI_WHISPER_COMPUTE_TYPE` | `int8` | |
-| `AI_EMBED_MODEL` / `AI_EMBED_DIM` | `BAAI/bge-small-en-v1.5` / `384` | a change needs a re-embed migration |
-| `AI_WORKER_CONCURRENCY` | `1` | whisper is CPU-bound |
+| `AI_EMBED_MODEL` / `AI_EMBED_DIM` | `BAAI/bge-small-en-v1.5` / `384` | a change needs a re-embed migration. As built, startup refuses any `AI_EMBED_DIM` but 384, the column's width |
+| `AI_MODEL_CACHE_DIR` | `~/.cache/learnsphere-ai` | as built: Whisper and fastembed models, downloaded on first use |
+| `AI_WORK_DIR` | `{system temp}/learnsphere-ai` | as built: per-job segment dirs; anything older than an hour is swept at worker start (§7.2) |
+| `AI_WORKER_CONCURRENCY` | `1` | whisper is CPU-bound. As built: 1–8, that many job runners and model threads |
 | `AI_WORKER_LEASE_MINUTES` | `30` | |
 | `AI_RECONCILE_INTERVAL_MINUTES` | `60` | |
-| `AI_TUTOR_ENABLED`, `AI_VOICE_ENABLED`, `AI_GENERATION_ENABLED` | `false` | true once LiveKit keys are set; startup refuses `true` without them |
-| `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | — | required when any switch above is true |
-| `AI_LLM_PROVIDER` | `livekit` | `anthropic` later (§13) |
-| `AI_CONFIG_RELOAD_SECONDS` | `30` | how often a process re-reads the live agent config |
-| `AI_MESSAGE_RETENTION_DAYS` | `180` | |
-| `AI_TRACE_RETENTION_DAYS` | `30` | |
+| `AI_TUTOR_ENABLED`, `AI_VOICE_ENABLED`, `AI_GENERATION_ENABLED` | `false` | true once LiveKit keys are set; startup refuses `true` without them. Phase 2a (voice: 3) |
+| `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | — | required when any switch above is true. Phase 2a |
+| `AI_LLM_PROVIDER` | `livekit` | `anthropic` later (§13). Phase 2a |
+| `AI_CONFIG_RELOAD_SECONDS` | `30` | how often a process re-reads the live agent config. Phase 2a |
+| `AI_MESSAGE_RETENTION_DAYS` | `180` | Phase 5 |
+| `AI_TRACE_RETENTION_DAYS` | `30` | Phase 5 |
+
+**As built (Phase 1):** `config.py` reads exactly the keys `.env.sample` lists: every
+row above without a later phase. Five are new — `HOST`, `LOG_LEVEL`,
+`CATALOGUE_TIMEOUT_SECONDS`, `AI_MODEL_CACHE_DIR`, `AI_WORK_DIR` — and the other "as
+built" notes refine a row. `ACCESS_TOKEN_SECRET` and `INTERNAL_API_KEY` may not be blank
+either. `.env` is read from the working directory, so both processes and Alembic run from
+`ai-service/`.
 
 **Not in env:** models, prompts, limits, retrieval and context settings, quiz sizes and
 voice settings. They are in the agent config (§26), which an admin edits and publishes.
@@ -952,6 +1168,16 @@ Dependencies (versions pinned in `uv.lock` at Phase 1): `fastapi`, `uvicorn`,
 `pydantic-settings`, `sqlalchemy[asyncio]`, `asyncpg`, `alembic`, `pgvector`,
 `aiokafka`, `httpx`, `aioboto3`, `redis`, `faster-whisper`, `fastembed`,
 `livekit-agents` (1.8.x), `livekit-api`, `sse-starlette`. ffmpeg on the `PATH`.
+
+**As built (Phase 1):** Python 3.12 (`requires-python >=3.12,<3.13`). `fastapi`,
+`uvicorn[standard]`, `pydantic-settings`, `sqlalchemy[asyncio]`, `asyncpg`, `alembic`,
+`aiokafka`, `httpx`, `aiobotocore`, `av` (PyAV), `numpy`, `faster-whisper`,
+`fastembed`; dev: `ruff`, `mypy`, `pytest`, `pytest-asyncio`, `testcontainers`,
+`types-aiobotocore[s3]` (the `types-aiobotocore-s3` stubs). `aiobotocore` replaces
+`aioboto3`: the code uses it directly, typed by those stubs for `mypy --strict`. `redis`, `livekit-agents`, `livekit-api` and
+`sse-starlette` arrive with Phases 2a and 3. **No ffmpeg on the `PATH`:** PyAV bundles
+FFmpeg's libraries (§7.2). No `pgvector` Python package: vectors are written as text and
+cast to `ai.vector` in SQL, so the driver needs no codec for them.
 
 ## 18. Testing
 
@@ -967,6 +1193,13 @@ Dependencies (versions pinned in `uv.lock` at Phase 1): `fastapi`, `uvicorn`,
 **The gate** (REVIEW.md gains an ai-service section with it): `uv run ruff check`,
 `uv run ruff format --check`, `uv run mypy` (strict) and `uv run pytest`. Integration
 tests skip without Docker, as order-service's do.
+
+**As built (Phase 1):** the same four commands, from `ai-service/`. `mypy` runs strict
+over `src`, `tests` and `migrations` with the pydantic plugin; ruff selects
+`E F W I B UP SIM ASYNC RUF PT C4` at 110 columns; pytest runs pytest-asyncio in auto
+mode on one session loop, and the integration tests (marker `integration`) run on
+Testcontainers and skip without Docker. The VTT builder is the frontend's (D5), so its
+tests are Vitest's (`frontend/src/lib/captions.test.ts`), not pytest's.
 
 ---
 
@@ -999,7 +1232,7 @@ verified in the browser on local infra before the next starts.
   (from 330), tsc clean; frontend lint, tsc, Vitest 46; all five apps start on the new
   image; pgvector 0.8.7 installs into a scratch schema and nothing lands in `public`
 
-### Phase 1 — Captions and transcript (no AI account)
+### Phase 1 — Captions and transcript (no AI account) ✅ verified 3 Dec 2026
 
 - ai-service skeleton: config, auth, access, Alembic, health, `README.md`, `CLAUDE.md`,
   `.env.sample`
@@ -1015,6 +1248,28 @@ verified in the browser on local infra before the next starts.
   on its own; a replaced lesson's captions change; the free first lesson shows captions
   logged out; a logged-in viewer who cannot watch the lesson gets 403; time taken per
   minute of audio recorded in the README
+- **Verified:** on local infra. A lesson the service had never seen got captions from the
+  console's Run reconcile; new uploads got them on their own (60 s of audio in 8.7 s with
+  the models read from disk; a 14 s lesson READY 2.9 s after its `video.ready`); a replace
+  dropped the old transcript at once and brought the new text; a silent lesson ended
+  `NO_AUDIO`, and lessons whose files LocalStack had lost ended `SOURCE_MISSING`. The free
+  first lesson's captions played logged out with the cues in time; a paid lesson answered
+  401 anonymous and 403 to a student without access, the admin and Studio-status routes
+  403 to a student, and a foreign `X-Tenant-Id` 400. The Transcript tab's search and
+  click-to-seek, the Studio chips, and the console's Overview, Reprocess and Run
+  reconcile (each with its audit row) worked in the browser. About 7–9 s per minute of
+  audio on an Apple M5 (`README.md`). An independent review and the two test suites
+  found, among smaller things, these, all fixed before the commit: a made-up `X-Tenant-Id` queued a paid
+  transcription per tenant; a duration over int4 milliseconds stalled the consumer for
+  good; a commit after a rebalance, and NaN or deeply nested JSON, ended the worker; a
+  clean stop exited 1; the Overview's counts crashed; an unhandled error lost its CORS
+  headers; a passage could repeat only the previous one's last segment; an `Infinity`
+  `nbf` was accepted; a stale tombstone could never be revived; a failed reconcile lost
+  its partial counts in the audit. Left open: `../BUGS.md` B-049 (the transcript route
+  has no burst limit until Phase 2a's), B-050 (a whole lesson is decoded in memory) and
+  B-051 (the backend's unchecked confirm `duration`). Gate: ruff, ruff format and mypy
+  strict clean; 675 tests pass (478 unit, 197 integration on a Testcontainers pgvector
+  Postgres); frontend lint, tsc and Vitest (55) pass.
 
 ### Phase 2a — Tutor by typing, and summaries
 
@@ -1148,6 +1403,12 @@ audio ─▶ segments (2–10 s, timed) ─▶ chunks (45–60 s) ─▶ embeddi
 `lesson_assets.index_version` and `embedding_model` record how a lesson was indexed.
 When the code's chunker version or the embedding model changes, reconcile re-runs the
 INDEX stage for lessons that are behind.
+
+**Not yet as written (Phase 1, `INDEX_VERSION` 1):** the chunker breaks on length and
+words only, without the pause rule, and the embedder is given the chunk text alone,
+without the `"{course} › {lesson}"` line. Nothing searches the index before Phase 2a, so
+Phase 1 is unaffected. Building either bumps `INDEX_VERSION`, and reconcile then
+re-indexes every READY lesson from its stored transcript, with no new transcription.
 
 ### 20.2 Question time — every turn, before the model, with no model call (D10)
 

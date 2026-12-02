@@ -1,5 +1,6 @@
 // LearnSphere - complete target system architecture (cloud-architecture-diagram)
 // Source of truth: ARCHITECTURE.md. Keep both in step.
+// ai-service: Phase 1 (captions and transcript) built; verification in progress.
 
 title LearnSphere - Target System Architecture
 
@@ -20,10 +21,12 @@ Cluster [color: blue, label: "EKS cluster"] {
   Order [icon: java, label: "order-service :8086"]
   Notify [icon: java, label: "notification-service :8085"]
   Transcoder [icon: nodejs, label: "video-transcoder :7000"]
+  AiApi [icon: python, label: "ai-service api :8087"]
+  AiWorker [icon: python, label: "ai-service worker"]
 }
 
 Stores [color: green, label: "Stateful stores"] {
-  Postgres [icon: postgresql, label: "Postgres - public + orders"]
+  Postgres [icon: postgresql, label: "Postgres - public + orders + ai (pgvector)"]
   Mongo [icon: mongodb, label: "Mongo - templates + ledger"]
   Redis [icon: redis, label: "Redis - OTP, idempotency, limits"]
 }
@@ -57,6 +60,7 @@ ALB > Frontend
 Frontend > Auth: /api/v1/users
 Frontend > Course: /api/v1/courses
 Frontend > Order: /api/v1/orders
+Frontend > AiApi: /api/v1/ai
 
 // commerce
 Order > Course: GET /internal/courses/:id
@@ -76,6 +80,13 @@ Transcoder > RawBucket: download source
 Transcoder > ProcessedBucket: upload HLS ladder
 Transcoder > Course: processed callback
 
+// lesson transcripts (ai-service)
+Course > Kafka: video.lifecycle
+Kafka > AiWorker: video.ready / video.removed
+AiWorker > ProcessedBucket: read lowest rendition audio
+AiWorker > Course: internal API - lessons, reconcile
+AiApi > Course: internal API - lessons, access
+
 // events and notifications
 Order > Kafka: order.paid / failed / refunded
 Kafka > Course: grant or revoke Enrollment
@@ -92,5 +103,7 @@ Course > Postgres
 Order > Postgres
 Order > Redis
 Transcoder > Postgres
+AiApi > Postgres: schema ai
+AiWorker > Postgres: schema ai
 Notify > Mongo
 Notify > Redis

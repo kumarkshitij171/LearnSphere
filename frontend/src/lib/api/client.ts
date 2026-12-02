@@ -117,6 +117,9 @@ export const orderClient: AxiosInstance = createClient(env.orderApiBaseUrl);
 /** notification-service: device registration for push. */
 export const notificationClient: AxiosInstance = createClient(env.notificationApiBaseUrl);
 
+/** ai-service: captions, transcripts, the AI console. */
+export const aiClient: AxiosInstance = createClient(env.aiApiBaseUrl);
+
 /** Shape of the JSON error body the backend returns. */
 interface ApiErrorBody {
   message?: string;

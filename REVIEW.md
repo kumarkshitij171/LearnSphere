@@ -5,7 +5,7 @@ The `CLAUDE.md` files say how to **build** in this repo. This file says how to *
 built. It points at those files and adds no rules of its own that they contradict. If the two ever
 disagree, the `CLAUDE.md` or design doc wins and this file gets fixed.
 
-The repo has five services, so read the section for every service the diff touches:
+The repo has six services, so read the section for every service the diff touches:
 
 | Service | Stack | Its rules |
 |---|---|---|
@@ -14,8 +14,9 @@ The repo has five services, so read the section for every service the diff touch
 | `video-transcoder/` | Node/TS ESM, kafkajs, FFmpeg, S3 | `video-transcoder/CLAUDE.md` |
 | `order-service/` | Spring Boot 4 / Java 21, JPA + Flyway (Postgres `orders`) | `order-service/CLAUDE.md` |
 | `notification-service/` | Spring Boot 4 / Java 21, MongoDB, Redis | `notification-service/CLAUDE.md` |
+| `ai-service/` | Python 3.12 (uv), FastAPI, SQLAlchemy async + Alembic (Postgres `ai`), aiokafka | `ai-service/CLAUDE.md` |
 
-`ai-service/` is design only. When code lands there, it gets a section here.
+`ai-service/` has Phase 1 (captions and transcript); its later phases are design only.
 
 ---
 
@@ -66,6 +67,7 @@ Report security and hard-rule findings first, then other important ones, then pr
 | video-transcoder | `npm test` · `npm run build` | tsc clean |
 | order-service | `./mvnw clean test` (its Testcontainers test skips without Docker; say so if it skipped) | 54 tests |
 | notification-service | `./mvnw clean test` (`NOTIFICATION_IT=true` also boots against compose) | 67 pass + 1 gated |
+| ai-service | `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy` · `uv run pytest` (integration tests skip without Docker; say so if they skipped) | 675 tests (478 unit + 197 integration, 3 Dec 2026); ruff, format and mypy strict clean |
 
 A change that leaves its service failing any of these is **important**. Tests still pass, so the
 next check is the hard part: **did the change add tests for what it claims?**
@@ -230,8 +232,8 @@ Access control comes first. It is the most likely real defect in this codebase.
       `{ id, name, avatar }`), and a test pins it.
 - [ ] Someone else's order or resource returns **404**, not 403 (`ARCHITECTURE.md` §7.5).
 - [ ] `/api/v1/internal/*` sits behind `internalAuth` and fails closed. The transcoder callback
-      sits behind `transcoderAuth`. order-service and notification-service **verify** JWTs and
-      never issue them.
+      sits behind `transcoderAuth`. order-service, notification-service and ai-service **verify**
+      JWTs and never issue them.
 - [ ] The dev OTP bypass stays gated on `NODE_ENV === 'development'` exactly
       (`backend/utils/devMode.ts`). Widening it to `!== 'production'` is **important**.
 
@@ -503,6 +505,7 @@ admin actions leave no record. Until a mechanism is designed (§13), the review 
 | video-transcoder | `config/` reads env; `ladder.ts` and `hls.ts` stay pure; `job.service.ts` owns retry and classification | `process.env` outside `config/`; I/O in a pure module; a database client added |
 | order-service | controller → service → repository; providers behind `PaymentProviderRegistry` | adding a provider touches `OrderService` |
 | notification-service | listener/controller → `NotificationService` → `ChannelSenderRegistry` | adding a channel touches `NotificationService` |
+| ai-service | `api/` routes → `auth/deps.py`, `catalogue/`, `db/repos/`; `ingest/` for the worker; `config.py` reads the environment | SQL outside `db/repos/`; an HTTP call to the backend outside `catalogue/client.py`; a token read outside `auth/deps.py`; a model call on the event loop |
 
 ### 9.3 Constants instead of literals
 
@@ -554,9 +557,11 @@ A self-explanatory literal used exactly once is fine.
 | backend | **no ESLint** (planned in `backend/SYSTEM_DESIGN.md` §13: `no-restricted-imports` on `PrismaClient`) | `npx tsc --noEmit` + the §1 checks by hand |
 | video-transcoder | no ESLint; the strictest tsconfig | `npm run build` |
 | order-service, notification-service | no Checkstyle or SpotBugs | `./mvnw clean test`; read compiler warnings |
+| ai-service | ruff (`E F W I B UP SIM ASYNC RUF PT C4`) and mypy `strict` with the pydantic plugin, both in `pyproject.toml` | `uv run ruff check .` · `uv run ruff format --check .` · `uv run mypy` |
 
 - A new `eslint-disable` needs a reason on the same line, and is a finding unless the reason holds.
-- A change to an ESLint config or `tsconfig` that loosens a rule is **important**.
+- A change to an ESLint config, a `tsconfig`, or ai-service's ruff or mypy settings that loosens a
+  rule is **important**.
 
 **Target rule set** for the Node services (typed linting, `parserOptions.project`). Adopting it is
 its own phase (§13):
@@ -617,10 +622,10 @@ A change is not finished while the docs describe something else. For every chang
 **Every service**
 - One writer per table. Another service gets an API call or an event, never a connection string
   (`DATABASE_DESIGN.md` §1).
-- Published contracts (`order.*`, `video.uploaded`, `NotificationMessage`, `/internal/*`) are
-  additive-only.
+- Published contracts (`order.*`, `video.uploaded`, `video.lifecycle`, `NotificationMessage`,
+  `/internal/*`) are additive-only.
 - Schema changes ship as migrations, additive first: nullable, then backfill, then enforce. Prisma
-  migrate in backend; Flyway in Spring.
+  migrate in backend; Flyway in Spring; Alembic in ai-service.
 - Substantial new work has an agreed HLD and LLD and lands in phases.
 - No `Co-Authored-By` or "Generated with" lines in commits or PR descriptions.
 
@@ -669,6 +674,37 @@ A change is not finished while the docs describe something else. For every chang
 - Idempotency fails open.
 - Entities call `entityCreate()` / `entityUpdate()`, and timestamps are epoch millis.
 - The Mongo URI key is `spring.mongodb.uri`.
+
+**ai-service**
+- `uv run mypy` (strict) stays clean. No `# type: ignore`, `typing.cast` or `# noqa`; `Any` only
+  where a value is untyped at its source (JSON, JSONB, an untyped library), kept inside the
+  module that wraps it.
+- Nothing blocks the event loop. Whisper and embeddings run on the worker's executor
+  (`_off_loop`); decoding and file I/O in `asyncio.to_thread`. No `time.sleep`, sync HTTP, sync
+  file I/O or direct model call inside an `async def`.
+- Service code runs SQL only in `db/repos/` (the `/ready` probe's `SELECT 1` aside). Routes,
+  ingest and reconcile call repo functions.
+- Schema `ai` only: models on `MetaData(schema="ai")`, raw SQL schema-qualified. Nothing reads or
+  writes `public`.
+- Schema changes are hand-written Alembic migrations (`op.execute`, schema-qualified). Never
+  `Base.metadata.create_all`, never `alembic revision --autogenerate`: the models leave out the
+  hand-written indexes and `lesson_chunks.tsv` / `.embedding`, so it proposes dropping them.
+  `migrations/env.py` keeps Alembic to schema `ai`; a change must not widen that filter.
+- Secrets are `SecretStr` in `Settings`. `get_secret_value()` only where the value is used; never
+  logged.
+- Access is decided by the catalogue (`AccessChecker` over `CatalogueClient`) and fails closed:
+  `CatalogueUnavailable` is a 503, never an allow. Captions gate on `can_watch`; every other AI
+  feature on `has_access`.
+- Tokens are verified (HS256 pinned, `exp` and `id` required), never issued, and read only in
+  `auth/deps.py`.
+- Every error body is `{ success: false, error, message }`: raise `AppError`, and `errors.py`
+  renders it. Request validation answers 400, not 422.
+- No lesson id to a viewer without access. Ids go only to the course's instructor and to admins.
+- An admin action that changes a row writes its `ai.audit_events` row in the same transaction
+  (`reprocess`). Reconcile, many small transactions, writes one row when it finishes.
+- Kafka is a hint, Postgres the queue: the consumer only writes `ai.lesson_assets` and commits
+  after the write. A stage writes under `lock_if_held` and stamps the asset in the same
+  transaction.
 
 ---
 

@@ -25,9 +25,9 @@ layering is the most common mistake in this codebase.
 | File | Role |
 |---|---|
 | `src/config/env.ts` | The **only** place that reads `process.env`. Validates at startup, throws in prod, falls back in dev. Import the typed `env` object everywhere else. |
-| `lib/api/client.ts` | `createClient(baseURL)` builds every axios instance (`withCredentials: true`) with the shared 401 interceptor: `apiClient` (backend) and `orderClient` (order-service). Refresh always runs against the backend. `onSessionExpired` notifies when a refresh fails. |
+| `lib/api/client.ts` | `createClient(baseURL)` builds every axios instance (`withCredentials: true`) with the shared 401 interceptor: `apiClient` (backend), `orderClient` (order-service), `notificationClient`, `aiClient` (ai-service, `NEXT_PUBLIC_AI_API_URL`). Refresh always runs against the backend. `onSessionExpired` notifies when a refresh fails. |
 | `lib/api/endpoints.ts` | Central registry of every path. **Never hand-type a URL.** |
-| `lib/api/*.service.ts` | Typed wrappers that UI components call: `users`, `courses`, `videos`, `admin`, `orders` (incl. `adminOrdersApi`). |
+| `lib/api/*.service.ts` | Typed wrappers that UI components call: `users`, `courses`, `videos`, `admin`, `orders` (incl. `adminOrdersApi`), `ai` (transcripts, Studio status), `aiAdmin`. |
 | `lib/api/index.ts` | Barrel. Components import from `@/lib/api`, not from the individual service files. |
 
 **Rules that matter:**
@@ -66,7 +66,7 @@ first, then `npm run ui-config:sync`, then read them here. Icons are an allow-li
 ## Routes and guards
 
 `src/app/` — `page` (home), `login`, `signup`, `verify` (OTP), `dashboard`,
-`admin`, `admin/ui-config` (ADMIN only), `orders` (purchases), `courses/new`, `courses/[id]`
+`admin`, `admin/ui-config` and `admin/ai` (ADMIN only), `orders` (purchases), `courses/new`, `courses/[id]`
 (**public**), `courses/[id]/manage`.
 
 - `hooks/useGuestOnly.ts` — bounces an authenticated user away from login/signup
@@ -100,6 +100,12 @@ Use the hooks; don't re-implement redirect logic inside a page.
 `lib/player.tsx` wraps `hls.js`; `lib/playback.ts` resolves playback URLs and is
 the other consumer of `@/config/env`. Safari plays HLS natively — keep the
 native-support branch when touching the player.
+
+Captions (`SYSTEM_DESIGN.md` Part X): `hooks/useLessonTranscript.ts` fetches the transcript
+JSON from ai-service and turns it into a WebVTT blob for the player's `<track>`; the
+Transcript tab reads the same response. hls.js disables and empties every text track on the
+video whenever it attaches (a retry, a media-error recovery), so the `<track>` is keyed on
+`useHls().attachments` to load its cues again — keep that when touching the player.
 
 ## Comments
 

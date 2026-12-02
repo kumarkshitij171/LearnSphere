@@ -24,6 +24,7 @@ import {
 import { EmptyState } from '@/components/ui/empty-state';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/toaster';
+import { useLessonAiStatuses } from '@/hooks/useLessonAiStatuses';
 import { useRequireRole } from '@/hooks/useRequireAuth';
 import { coursesApi, getApiErrorMessage, videosApi, type CourseDetail, type CourseVideo } from '@/lib/api';
 import { courseLength, pluralize } from '@/lib/format';
@@ -91,11 +92,16 @@ export default function CourseStudioPage() {
     }
   }, [courseId, router]);
 
+  // after the session check: the browser drops an expired access cookie, so a request sent alongside
+  // it goes out anonymous and a draft course answers 404
   useEffect(() => {
-    load();
-  }, [load]);
+    if (!checking) load();
+  }, [load, checking]);
 
   const anyProcessing = course?.videos.some(isProcessing) ?? false;
+  // a lesson that becomes ready is picked up by ai-service next, so its chip is fetched again
+  const readyIds = course ? course.videos.filter((v) => v.status === 'READY').map((v) => v.id).join(',') : '';
+  const aiStates = useLessonAiStatuses(course ? course.id : null, readyIds);
   useEffect(() => {
     if (!anyProcessing) return;
     const t = setInterval(load, POLL_MS);
@@ -304,7 +310,8 @@ export default function CourseStudioPage() {
           </div>
         </section>
 
-        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        {/* two columns from xl: below it a lesson row (thumbnail, badges, actions) cannot fit beside the panel */}
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px]">
           <section className="space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
@@ -336,7 +343,7 @@ export default function CourseStudioPage() {
             ) : (
               <div className="space-y-2.5">
                 {course.videos.map((v, i) => (
-                  <LessonRow key={v.id} video={v} index={i} actions={lessonActions} alwaysFree={v.id === firstReadyId} />
+                  <LessonRow key={v.id} video={v} index={i} actions={lessonActions} alwaysFree={v.id === firstReadyId} ai={aiStates.get(v.id)} />
                 ))}
               </div>
             )}

@@ -33,7 +33,7 @@ worth more than an optimistic tick.
 | `video-transcoder/` | **Working.** Phases 1, 2, 3a done: Kafka → probe → source-aware HLS ladder (up to 4K, never upscaled, portrait kept) + poster → S3 → callback; serves HLS from S3 |
 | `notification-service/` | **Phases 0–5 built** (email, FCM push, Twilio SMS, retry topics + DLQ + replay, Redis rate limits, metrics, seeding); the only email sender. Critical-message availability (§14) designed, not built |
 | `order-service/` | **Phases 1–6 built and verified on local infra** (mock end to end; Razorpay test mode in a browser; Stripe unit-tested only). Observability (§12.6) still owed |
-| `ai-service/` | **Phases 0–1 agreed 2 Dec 2026. Phase 0 (backend groundwork) done and verified on `feat/ai-service`; Phase 1 next** |
+| `ai-service/` | **Phases 0–1 done and verified** (3 Dec 2026, on `feat/ai-service`): captions and a transcript for every lesson from local Whisper, and the search index the tutor will use. Phase 2a waits on LiveKit keys and the open §19 decisions |
 | Tests | Jest (`backend/`), `node:test` (`video-transcoder/`), Vitest for `lib/` only (`frontend/`), Maven in both Spring services |
 | Observability | No metrics backend, no tracing |
 | Deployment | `deploy/` manifests do not describe this system |
@@ -296,7 +296,7 @@ Design: `ai-service/SYSTEM_DESIGN.md` (what is built, how the AI works, agent co
 `backend/SYSTEM_DESIGN.md` Part VI, `frontend/SYSTEM_DESIGN.md` Part X. Diagram:
 `docs/diagrams/10-ai-tutor.eraser`.
 **Phases 0 and 1 agreed 2 Dec 2026** (D1–D5, D7, D8, D11; D9 amended so captions reach anyone who can
-watch a lesson). Phases 2a–5 still await review. Work is on branch `feat/ai-service`, not yet committed.
+watch a lesson). Phases 2a–5 still await review. Work is committed on branch `feat/ai-service`; not merged, not pushed.
 
 - [x] **Phase 0 — groundwork** (backend and infra, no AI code) — verified 2 Dec 2026
   - [x] `Video.readyAt` (backfilled for 23 READY lessons); `video.lifecycle` events (`video.ready`, `video.removed`)
@@ -309,11 +309,17 @@ watch a lesson). Phases 2a–5 still await review. Work is on branch `feat/ai-se
     `REPLACED` then a later `video.ready`; retry → `RETRANSCODE`; lesson and course delete → `DELETED` per
     lesson; all in Kafka UI. Internal routes live: `ANYONE`, `LOGGED_IN`, keyset walk = 24 READY lessons.
     Jest 330 → 373, tsc clean; frontend lint/tsc/Vitest 46; all five apps start; pgvector 0.8.7 in a scratch schema
-- [ ] **Phase 1 — captions and transcript** (needs no AI account)
-  - [ ] Service skeleton, Kafka consumer, job runner, reconcile
-  - [ ] Audio from the processed bucket, local transcription, chunks and embeddings
-  - [ ] Captions in the player; Transcript tab; Studio lesson status
-  - [ ] `/admin/ai` Overview, lessons only
+- [x] **Phase 1 — captions and transcript** (needs no AI account) — verified 3 Dec 2026
+  - [x] Service skeleton, Kafka consumer, Postgres job queue, reconcile, read repair
+  - [x] Audio from the processed bucket, local transcription, chunks and embeddings
+  - [x] Captions in the player; Transcript tab; Studio lesson status
+  - [x] `/admin/ai` Overview, lessons only, with Reprocess and Run reconcile (both audited)
+  - **Verified:** an upload got captions on its own (60 s of audio in 8.7 s, cold); a replace swapped
+    them; a silent lesson → `NO_AUDIO`; a lesson the service had never seen got them from reconcile;
+    the free first lesson's captions play logged out; a paid lesson → 401 anonymous, 403 without access;
+    Transcript tab search and click-to-seek; Studio chips; console Reprocess and Run reconcile with their
+    audit rows. About 7–9 s per minute of audio on an Apple M5 (`ai-service/README.md`). pytest 675
+    (478 unit, 197 integration), ruff and mypy strict clean; frontend lint, tsc, Vitest 55
 - [ ] **Phase 2a — tutor by typing, and summaries**
   - [ ] *Prove first:* LiveKit Inference streams from a plain process outside a room
   - [ ] Agent config seeded from git; frames; turn runner; retrieval; citations; traces

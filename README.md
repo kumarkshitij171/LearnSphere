@@ -13,6 +13,7 @@ A learning-management platform for video courses: instructors create courses and
 | `video-transcoder/` | Node + TypeScript, FFmpeg | 7000 | Kafka consumer → HLS transcoding, HLS passthrough |
 | `order-service/` | Spring Boot 4 / Java 21 | 8086 | Orders, payments (Razorpay, Stripe, mock), refunds |
 | `notification-service/` | Spring Boot 4 / Java 21 | 8085 | Email, push and SMS delivery |
+| `ai-service/` | Python 3.12 / FastAPI, uv | 8087 | Lesson captions and transcripts (local Whisper) and a course search index (pgvector); its `ai-worker` consumes Kafka `video.lifecycle`. Phase 1 built and verified |
 
 Services share one Postgres instance — **one schema per service** — and communicate over Kafka. Object storage is S3 — **LocalStack** locally, real AWS in production (toggled by `LOCAL_STACK_DATA_SOURCE`).
 
@@ -43,6 +44,7 @@ The architecture is written down next to the code. Read these before changing an
 - **`psql`** (optional, for host-side database access — `brew install libpq`)
 - **FFmpeg** (transcoder): `brew install ffmpeg`
 - **Java 21** (order-service and notification-service use the bundled Maven wrapper)
+- **uv** (ai-service: `brew install uv`; it fetches Python 3.12 itself, and ai-service needs no FFmpeg)
 
 ## Quick start
 
@@ -56,14 +58,15 @@ cp frontend/.env.sample frontend/.env.local
 cp video-transcoder/.env.sample video-transcoder/.env
 cp order-service/.env.sample order-service/.env
 cp notification-service/.env.sample notification-service/.env
+cp ai-service/.env.sample ai-service/.env
 
-# 3. Install every service's dependencies (npm, Maven) and generate Prisma clients
+# 3. Install every service's dependencies (npm, Maven, uv) and generate Prisma clients
 make install
 
 # 4. Create the backend tables
 cd backend && npm run db:migrate:deploy && cd ..
 
-# 5. Run everything
+# 5. Run everything (ai-service migrates its schema `ai` as it starts)
 make start
 ```
 
@@ -72,13 +75,14 @@ Open http://localhost:3000. Each service's own README covers running and configu
 ### `make` commands
 
 ```bash
-make start                                # infra + all five services
+make start                                # infra + all six services
 make start SERVICES="backend frontend"    # only the listed services
 make install                              # every service's dependencies
 make test                                 # every service's test suite
-make infra | localstack | backend | frontend | transcoder | order | notification
+make infra | localstack | backend | frontend | transcoder | order | notification | ai
+make ai                                   # migrate schema ai, then ai-api (:8087) + ai-worker
 make stop | restart | logs | ps
-make stop-apps                            # stop the five app services, keep all infra running
+make stop-apps                            # stop the six app services, keep all infra running
 make stop-except-localstack               # stop apps and infra, keep only LocalStack
 make help
 ```
@@ -99,7 +103,9 @@ All backend config lives in `backend/.env` (copy from `backend/.env.sample`). Ke
 
 - **Course and lesson images**: `S3_ASSET_BUCKET` (default `course-assets`; created automatically on LocalStack)
 
-The frontend reads `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_TRANSCODER_URL`, `NEXT_PUBLIC_ORDER_API_URL` and `NEXT_PUBLIC_NOTIFICATION_API_URL` (all in `frontend/.env.local`). The transcoder copies `video-transcoder/.env.sample` → `.env`.
+The frontend reads `NEXT_PUBLIC_API_BASE_URL`, `NEXT_PUBLIC_TRANSCODER_URL`, `NEXT_PUBLIC_ORDER_API_URL`, `NEXT_PUBLIC_NOTIFICATION_API_URL` and `NEXT_PUBLIC_AI_API_URL` (all in `frontend/.env.local`). The transcoder copies `video-transcoder/.env.sample` → `.env`.
+
+**ai-service** copies `ai-service/.env.sample` → `.env` and runs from `ai-service/`. `ACCESS_TOKEN_SECRET` and `INTERNAL_API_KEY` must equal the backend's; `LOCAL_STACK_DATA_SOURCE` switches its S3 reads as above. Its speech and embedding models download on first use (about half a gigabyte) into `AI_MODEL_CACHE_DIR`.
 
 **Browser push (optional).** Off until a Firebase project exists:
 1. **Frontend** (`frontend/.env.local`): set `NEXT_PUBLIC_FIREBASE_API_KEY`, `_PROJECT_ID`, `_MESSAGING_SENDER_ID`, `_APP_ID` and `_VAPID_KEY` from Firebase console → Project settings → General (web app) and Cloud Messaging (web push key pair). These are public by design; restrict the API key to your origins (e.g. `http://localhost:3000/*`) in Google Cloud → Credentials.
@@ -122,7 +128,7 @@ Check delivery with `GET /api/v1/notifications/<notificationId>` (same headers).
 
 Without them, the bell's inbox still works and shows "Browser push · Not set up yet".
 
-> **Ports.** backend `5000`, video-transcoder `7000`, order-service `8086`, notification-service `8085`, frontend `3000`. Every default, `.env.sample` and the frontend's fallbacks agree (settled 29 Nov 2026, `ARCHITECTURE.md` §9).
+> **Ports.** backend `5000`, video-transcoder `7000`, order-service `8086`, notification-service `8085`, ai-service `8087`, frontend `3000`. Every default, `.env.sample` and the frontend's fallbacks agree (settled 29 Nov 2026, `ARCHITECTURE.md` §9).
 
 ## Database
 
@@ -132,6 +138,7 @@ One Postgres 15 instance (`testDB`), published on host port **5434**. Data is la
 |---|---|---|
 | `public` | `backend/` — `User`, `Course`, `Enrollment`, `InstructorRequest`, `Video`, `VideoTranscodeJob` | Prisma migrations |
 | `orders` | `order-service` — orders, payments, refunds, outbox, webhook events, audit | Flyway |
+| `ai` | `ai-service` — lesson assets (its job queue), transcript segments, search chunks (pgvector, created inside `ai`), audit | Alembic, `alembic_version` inside `ai` |
 
 MongoDB belongs to `notification-service` (templates, the delivery ledger, device tokens). Redis is shared but namespaced by prefix and holds **nothing** that correctness depends on.
 
@@ -152,6 +159,8 @@ npm run db:migrate:deploy                    # CI / production: apply pending mi
 > Schema changes ship as **migrations** (`backend/prisma/migrations/`, baseline `0_init`): `npm run db:migrate -- --name <change>` creates one locally, `npm run db:migrate:deploy` applies them in CI/production. An existing database built with `db push` is adopted once with `npx prisma migrate resolve --applied 0_init` (`DATABASE_DESIGN.md` §8.2).
 >
 > `npx prisma generate` must run **before `npm test`** in `backend/`, or `@prisma/client` ships stub types and every suite importing a route fails to *compile*.
+
+Schema `ai` belongs to ai-service and is Alembic's: write each migration by hand in `ai-service/migrations/versions/` (`op.execute`, schema-qualified, never `--autogenerate`) and apply it with `cd ai-service && uv run alembic upgrade head`, or `make ai`.
 
 ### UI configuration
 
@@ -220,8 +229,11 @@ cd backend && npm test                         # Jest (run `npx prisma generate`
 cd video-transcoder && npm test                # node:test
 cd order-service && ./mvnw test                # Testcontainers test skips without Docker
 cd notification-service && ./mvnw test
+cd ai-service && uv run pytest                 # integration tests skip without Docker
 cd frontend && npx vitest run && npm run lint  # lint includes scripts/check-styles.mjs
 ```
+
+ai-service's gate adds `uv run ruff check .`, `uv run ruff format --check .` and `uv run mypy` (strict).
 
 `check-styles` fails the lint if the old generated look returns: raw palette colours, blur, gradient backgrounds, oversized radii or the removed effect utilities.
 
@@ -236,6 +248,7 @@ cd frontend && npx vitest run && npm run lint  # lint includes scripts/check-sty
 | http://localhost:7000 | video-transcoder (HLS + `/health`) |
 | http://localhost:8086 | order-service (`/api/v1/orders`, `/actuator/health`) |
 | http://localhost:8085 | notification-service (`/api/v1/notifications`, inbox, devices) |
+| http://localhost:8087 | ai-service (`/api/v1/ai`, `/api/v1/ai/health`, API docs at `/api/v1/ai/docs`) |
 | http://localhost:4566 | LocalStack (S3/SQS/SNS) |
 | http://localhost:8080 | Kafka UI · http://localhost:8081 Mongo Express |
 | http://localhost:5540 | RedisInsight |
@@ -243,7 +256,7 @@ cd frontend && npx vitest run && npm run lint  # lint includes scripts/check-sty
 
 ## Technologies
 
-Next.js · Express · TypeScript · Prisma · PostgreSQL · Kafka · FFmpeg/HLS · Redis · LocalStack/AWS S3 · Spring Boot
+Next.js · Express · TypeScript · Prisma · PostgreSQL · Kafka · FFmpeg/HLS · Redis · LocalStack/AWS S3 · Spring Boot · Python · FastAPI · pgvector · faster-whisper
 
 ## Contributing
 

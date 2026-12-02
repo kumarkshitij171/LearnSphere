@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, GraduationCap, Inbox, Receipt, SlidersHorizontal, Users } from 'lucide-react';
+import { ArrowRight, Captions, GraduationCap, Inbox, Receipt, SlidersHorizontal, Users } from 'lucide-react';
 import { AppShell } from '@/components/app-shell';
 import { CoursesPanel } from '@/components/admin/courses-panel';
 import { OrdersPanel } from '@/components/admin/orders-panel';
@@ -85,7 +85,7 @@ function AdminConsole() {
               <StatCard label="Enrolments" value={overview?.students ?? '—'} hint="active students across courses" icon={<Users />} />
               <StatCard label="Paid orders" value={overview?.paidOrders ?? '—'} icon={<Receipt />} />
             </div>
-            <div className="grid gap-4 md:grid-cols-2">
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
               <button
                 type="button"
                 onClick={() => go('requests')}
@@ -112,6 +112,19 @@ function AdminConsole() {
                 <span className="min-w-0 flex-1">
                   <span className="block font-semibold">UI configuration</span>
                   <span className="block text-sm text-muted-foreground">Branding, theme, navigation and copy — diff and publish without a deploy.</span>
+                </span>
+                <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+              </Link>
+              <Link
+                href="/admin/ai"
+                className="group flex items-center gap-4 rounded-[14px] border border-border p-5 transition-colors hover:border-foreground/25"
+              >
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-[14px] bg-surface text-primary ring-1 ring-primary/20">
+                  <Captions className="h-5 w-5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-semibold">AI service</span>
+                  <span className="block text-sm text-muted-foreground">Captions and transcripts — what is ready, what failed, and reprocess.</span>
                 </span>
                 <ArrowRight className="h-4 w-4 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
               </Link>
