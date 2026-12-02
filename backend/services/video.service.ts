@@ -1,9 +1,33 @@
 
+import { VideoStatus, type Prisma } from '@prisma/client';
 import { prisma } from '../utils/prisma';
-import { publishVideoUploaded } from './kafka.service';
+import { publishVideoLifecycle, publishVideoUploaded } from './kafka.service';
 import { deleteS3Prefix, deleteVideoS3Artifacts } from './s3.service';
 import { removeThumbnail } from './asset.service';
 import type { RenditionReport, TranscodeErrorCode } from '../utils/validation';
+
+// The one definition of lesson order (SYSTEM_DESIGN.md Part VI D5): READY lessons by createdAt,
+// then id. Curriculum positions, position thumbnails, the free first lesson and the internal
+// lesson routes all use it.
+export const LESSON_ORDER: Prisma.VideoOrderByWithRelationInput[] = [{ createdAt: 'asc' }, { id: 'asc' }];
+
+// Numbers lessons already in LESSON_ORDER: 1-based over READY lessons, the rest dropped.
+export const withPositions = <T extends { status: VideoStatus }>(lessons: readonly T[]) =>
+  lessons.filter((l) => l.status === VideoStatus.READY).map((l, i) => ({ ...l, position: i + 1 }));
+
+export type FreePreview = 'ANYONE' | 'LOGGED_IN';
+
+// Who may watch a lesson without full access (owner, admin, enrolled). Playback and the internal
+// lesson route both decide with this, so they cannot drift (Part V D7, Part VI D7).
+export const freePreviewFor = (lesson: {
+  published: boolean;
+  isFirstReadyLesson: boolean;
+  isPreview: boolean;
+}): FreePreview | null => {
+  if (!lesson.published) return null;
+  if (lesson.isFirstReadyLesson) return 'ANYONE';
+  return lesson.isPreview ? 'LOGGED_IN' : null;
+};
 
 export interface CreateVideoInput {
   videoId: string;
@@ -75,18 +99,40 @@ export const markVideoProcessed = async (input: MarkProcessedInput) => {
     ...(input.error && { error: input.error }),
     ...(input.errorCode && { errorCode: input.errorCode }),
   };
-  await prisma.video.update({
-    where: { id: input.videoId },
-    data: {
-      status: input.status,
-      hlsMasterPath: input.hlsMasterPath ?? null,
-      ...(input.duration !== undefined && { duration: input.duration }),
-      ...(input.resolutions && { resolutions: input.resolutions }),
-      ...(Object.keys(failure).length > 0 && { metadata: failure }),
-    },
-  });
+  const data = {
+    status: input.status,
+    hlsMasterPath: input.hlsMasterPath ?? null,
+    ...(input.duration !== undefined && { duration: input.duration }),
+    ...(input.resolutions && { resolutions: input.resolutions }),
+    ...(Object.keys(failure).length > 0 && { metadata: failure }),
+  };
 
-  return prisma.video.findUnique({ where: { id: input.videoId } });
+  // Only a transition into READY is new content. The conditional update lets exactly one of two
+  // racing READY reports win; a repeated report takes the plain update and announces nothing.
+  const becameReady =
+    input.status === VideoStatus.READY &&
+    (
+      await prisma.video.updateMany({
+        where: { id: input.videoId, status: { not: VideoStatus.READY } },
+        data: { ...data, readyAt: new Date() },
+      })
+    ).count === 1;
+  if (!becameReady) {
+    await prisma.video.update({ where: { id: input.videoId }, data });
+  }
+
+  const updated = await prisma.video.findUnique({ where: { id: input.videoId } });
+  if (becameReady && updated?.readyAt && updated.hlsMasterPath) {
+    await publishVideoLifecycle({
+      eventType: 'video.ready',
+      videoId: updated.id,
+      courseId: updated.courseId,
+      readyAt: updated.readyAt.toISOString(),
+      hlsMasterPath: updated.hlsMasterPath,
+      duration: updated.duration,
+    });
+  }
+  return updated;
 };
 
 export const getVideoById = async (videoId: string) => {
@@ -97,6 +143,134 @@ export const getVideoById = async (videoId: string) => {
       Course: { select: { id: true, isPublished: true, price: true } },
     },
   });
+};
+
+// --- Lesson lookups for ai-service (SYSTEM_DESIGN.md Part VI §26.3). Facts only: no originalKey,
+// no uploader, nothing about a user. A draft course's lessons are returned; the caller decides.
+
+const catalogueLessonSelect = {
+  id: true,
+  courseId: true,
+  title: true,
+  description: true,
+  duration: true,
+  status: true,
+  hlsMasterPath: true,
+  readyAt: true,
+  createdAt: true,
+  isPreview: true,
+} satisfies Prisma.VideoSelect;
+
+const catalogueCourseSelect = {
+  id: true,
+  title: true,
+  isPublished: true,
+  instructorId: true,
+} satisfies Prisma.CourseSelect;
+
+type CatalogueLessonRow = Prisma.VideoGetPayload<{ select: typeof catalogueLessonSelect }>;
+
+const toCatalogueLesson = (v: CatalogueLessonRow, position: number | null) => ({
+  videoId: v.id,
+  courseId: v.courseId,
+  title: v.title,
+  description: v.description,
+  duration: v.duration,
+  status: v.status,
+  hlsMasterPath: v.hlsMasterPath,
+  readyAt: v.readyAt,
+  createdAt: v.createdAt,
+  position,
+});
+
+// A course is read whole, never paged; this only bounds the query (REVIEW.md §5.1).
+export const COURSE_LESSONS_MAX = 1000;
+
+const readyLessonPosition = async (courseId: string, videoId: string) => {
+  const ready = await prisma.video.findMany({
+    where: { courseId, status: VideoStatus.READY },
+    orderBy: LESSON_ORDER,
+    take: COURSE_LESSONS_MAX,
+    select: { id: true, status: true },
+  });
+  return withPositions(ready).find((l) => l.id === videoId)?.position ?? null;
+};
+
+// One lesson, with its course and who may watch it without full access.
+export const getLessonForCatalogue = async (videoId: string) => {
+  const video = await prisma.video.findUnique({
+    where: { id: videoId },
+    select: { ...catalogueLessonSelect, Course: { select: catalogueCourseSelect } },
+  });
+  if (!video) return null;
+
+  const { Course: course, ...lesson } = video;
+  const position =
+    lesson.courseId && lesson.status === VideoStatus.READY
+      ? await readyLessonPosition(lesson.courseId, lesson.id)
+      : null;
+  return {
+    ...toCatalogueLesson(lesson, position),
+    course,
+    freePreview: freePreviewFor({
+      published: course?.isPublished === true,
+      isFirstReadyLesson: position === 1,
+      isPreview: lesson.isPreview,
+    }),
+  };
+};
+
+// Every lesson of one course in LESSON_ORDER, numbered over its READY ones. Not paged: a course
+// has tens of lessons.
+export const listCourseLessonsForCatalogue = async (courseId: string, readyOnly: boolean) => {
+  const rows = await prisma.video.findMany({
+    where: { courseId, ...(readyOnly && { status: VideoStatus.READY }) },
+    orderBy: LESSON_ORDER,
+    take: COURSE_LESSONS_MAX,
+    select: catalogueLessonSelect,
+  });
+  const positions = new Map(withPositions(rows).map((l) => [l.id, l.position]));
+  return rows.map((v) => toCatalogueLesson(v, positions.get(v.id) ?? null));
+};
+
+export interface LessonCursor {
+  createdAt: Date;
+  id: string;
+}
+
+// Opaque to callers; a keyset (createdAt, id), so a lesson deleted between pages cannot end the walk.
+export const encodeLessonCursor = (c: LessonCursor) =>
+  Buffer.from(`${c.createdAt.getTime()}.${c.id}`).toString('base64url');
+
+export const decodeLessonCursor = (cursor: string): LessonCursor | null => {
+  const raw = Buffer.from(cursor, 'base64url').toString('utf8');
+  const dot = raw.indexOf('.');
+  const ms = Number(raw.slice(0, dot));
+  const id = raw.slice(dot + 1);
+  if (dot < 1 || !Number.isSafeInteger(ms) || ms < 0 || id.length === 0 || id.length > 64) return null;
+  return { createdAt: new Date(ms), id };
+};
+
+// Every READY lesson of every course, a page at a time, for ai-service's reconcile sweep. Position
+// is null here: it only means something within one course.
+export const listReadyLessonsForCatalogue = async (limit: number, after: LessonCursor | null) => {
+  const rows = await prisma.video.findMany({
+    where: {
+      status: VideoStatus.READY,
+      ...(after && {
+        OR: [{ createdAt: { gt: after.createdAt } }, { createdAt: after.createdAt, id: { gt: after.id } }],
+      }),
+    },
+    orderBy: LESSON_ORDER,
+    take: limit + 1,
+    select: catalogueLessonSelect,
+  });
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  return {
+    lessons: page.map((v) => toCatalogueLesson(v, null)),
+    nextCursor: rows.length > limit && last ? encodeLessonCursor(last) : null,
+  };
 };
 
 export const findVideoThumbnail = (videoId: string) =>
@@ -127,7 +301,7 @@ export const updateLessonWithPreview = (
       await tx.$queryRaw`SELECT id FROM "Course" WHERE id = ${courseId} FOR UPDATE`;
       const first = await tx.video.findFirst({
         where: { courseId, status: 'READY' },
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        orderBy: LESSON_ORDER,
         select: { id: true },
       });
       const others = await tx.video.count({
@@ -151,6 +325,7 @@ export const deleteVideoRecord = async (videoId: string) => {
 
   await prisma.videoTranscodeJob.deleteMany({ where: { videoId } });
   await prisma.video.delete({ where: { id: videoId } });
+  await publishVideoLifecycle({ eventType: 'video.removed', videoId, courseId: video.courseId, reason: 'DELETED' });
   await deleteVideoS3Artifacts(video.originalKey, video.id);
   await removeThumbnail('lesson', video.id, video.thumbnail);
 
@@ -184,6 +359,7 @@ export const requeueVideo = async (
     data: {
       status: 'UPLOADED',
       hlsMasterPath: null,
+      readyAt: null,
       duration: null,
       resolutions: [],
       metadata: {},
@@ -193,6 +369,12 @@ export const requeueVideo = async (
         fileSize: file.fileSize ?? null,
       }),
     },
+  });
+  await publishVideoLifecycle({
+    eventType: 'video.removed',
+    videoId: video.id,
+    courseId: updated.courseId,
+    reason: file ? 'REPLACED' : 'RETRANSCODE',
   });
   await publishVideoUploaded({
     videoId: video.id,

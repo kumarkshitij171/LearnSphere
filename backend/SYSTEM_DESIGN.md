@@ -1231,9 +1231,9 @@ privacy fix worth shipping by itself.
 
 # Part VI — Lesson lifecycle events and lesson lookups, for ai-service
 
-Status: **design for review — no code written (24 Nov 2026).** This part is the
-backend's side of the contract in `../ai-service/SYSTEM_DESIGN.md` §6. It ships as that
-document's Phase 0.
+Status: **agreed 2 Dec 2026, with D7 added; built and verified 2 Dec 2026 on
+`feat/ai-service`.** This part is the backend's side of the contract in
+`../ai-service/SYSTEM_DESIGN.md` §6. It shipped as that document's Phase 0.
 
 ## 25. HLD
 
@@ -1261,6 +1261,7 @@ Not part of this: any AI logic, any new table, any call from `backend/` to
 | D4 | Titles and descriptions are **looked up**, not carried in events | they change without a transcode; one source of truth; the same seam order-service uses |
 | D5 | Lesson `position` comes from one helper, shared with Part V's curriculum | one definition of lesson order: READY lessons by `createdAt`, then `id` |
 | D6 | The three UI-config flags are **optional** booleans | the config versions already published stay valid; absent means off |
+| D7 | The by-id lesson route reports `freePreview`, from the **same pure rule** the playback route uses (`freePreviewFor`) | ai-service shows captions to anyone who can watch a lesson (its Q6, 2 Dec 2026). Who may watch stays decided in one place, here |
 
 ### 25.3 Data flow
 
@@ -1350,19 +1351,25 @@ Both behind `internalApiKeyAuth`, in `routes/internal.routes.ts`.
     duration: number | null, status: VideoStatus, hlsMasterPath: string | null,
     readyAt: string | null, createdAt: string,
     position: number | null,          // 1-based over the course's READY lessons; null if not READY
-    course: { id, title, isPublished, instructorId } | null
+    course: { id, title, isPublished, instructorId } | null,
+    freePreview: 'ANYONE' | 'LOGGED_IN' | null   // who may watch without full access (D7)
   } }
 ```
+
+`freePreview` is `freePreviewFor({ isPreview }, { published, isFirstReadyLesson })`, the
+pure function `GET /video-upload/:videoId` also decides with: `ANYONE` for the first READY
+lesson of a published course, `LOGGED_IN` for a preview of a published course, otherwise
+`null` (enrolled, the course's instructor and admins only).
 
 **`GET /api/v1/internal/lessons`**
 
 | Query | Result |
 |---|---|
-| `courseId=…` (optional `status=READY`) | every lesson of the course, in order, each with `position`; no paging — a course has tens of lessons |
+| `courseId=…` (optional `status=READY`) | every lesson of the course, in order, each with `position`; no paging — a course has tens of lessons (the query is bounded at 1 000) |
 | no `courseId`, `status=READY`, `cursor`, `limit` (default 100, max 500) | every READY lesson, ordered by `createdAt, id`; `position` is null; `nextCursor` until exhausted |
 
 ```ts
-{ success: true, lessons: Lesson[] /* as above, without `course` */, nextCursor: string | null }
+{ success: true, lessons: Lesson[] /* as above, without `course` or `freePreview` */, nextCursor: string | null }
 ```
 
 Neither route returns `originalKey`, the uploader's id or anything about the user. Like
@@ -1379,11 +1386,16 @@ features cost money per call.
 
 ### 26.5 Local infrastructure
 
-`docker-compose.yml`: the Postgres image `postgres:15` → `pgvector/pgvector:pg15`. Same
-major version and the same `postgres_data` volume, so no data moves. Order of work:
+`docker-compose.yml`: the Postgres image `postgres:15` → `pgvector/pgvector:pg15-trixie`.
+Same major version and the same `postgres_data` volume, so no data moves. Order of work:
 `pg_dump`, then recreate **only** the `postgres` container
 (`docker compose up -d --no-deps postgres`), then check the backend and order-service
 start. LocalStack is not recreated — its S3 data is in memory.
+
+**The trixie build, not the bare `pg15` tag.** `postgres:15` is Debian 13 and recorded
+this database's collation under glibc 2.41; `pgvector/pgvector:pg15` is Debian 12
+(glibc 2.36), which Postgres reports as a collation version mismatch, with text indexes
+at risk. Found on 2 Dec 2026 by inspecting both images before the swap.
 
 ### 26.6 Files
 
@@ -1394,20 +1406,25 @@ start. LocalStack is not recreated — its S3 data is in memory.
 | `services/video.service.ts` | the READY transition and `readyAt`; publishes in `deleteVideoRecord` and `requeueVideo`; `getLessonForCatalogue`, `listLessonsForCatalogue`, `lessonPositions` |
 | `services/course.service.ts` | `deleteCourse` publishes one `video.removed` per lesson after its transaction |
 | `controllers/internal.controller.ts`, `routes/internal.routes.ts` | §26.3 |
+| `controllers/videoUpload.controller.ts` | `getVideo` decides with `freePreviewFor` (D7), so playback and the internal route cannot drift |
 | `config/ui/*` | §26.4 |
 | `.env.sample` | `KAFKA_TOPIC_VIDEO_LIFECYCLE` |
-| `tests/` | one publish on the transition and none on a repeated READY; a publish failure does not fail the callback; delete, replace, retry and course delete each publish the right reason; the routes need the key, return the shapes above, 404 on an unknown id, and number positions over READY lessons only |
+| `tests/` | one publish on the transition and none on a repeated READY; a publish failure does not fail the callback; delete, replace, retry and course delete each publish the right reason; the routes need the key, return the shapes above, 404 on an unknown id, and number positions over READY lessons only; every `freePreview` case; the keyset walk; the query rules |
+| `services/video.service.ts` (helpers) | `LESSON_ORDER`, `withPositions` (D5) and `freePreviewFor` (D7); the course page's curriculum and the position thumbnails use the first two |
+| `utils/validation.ts` | `catalogueLessonsQuery`, `lessonIdParams` and `parseWith`, which returns the schema's own type (REVIEW.md §2) |
 
 ## 27. Phases
 
 All of this is **Phase 0** of `../ai-service/SYSTEM_DESIGN.md` Part III. It changes no
 behaviour a user can see, and is verified by uploading, replacing and deleting a lesson
-and reading the events in Kafka UI.
+and reading the events in Kafka UI. **Done and verified 2 Dec 2026**; what was observed
+is recorded under that phase in the ai-service document.
 
 ## 28. Open questions
 
 1. **An outbox for `video.lifecycle`?** Best-effort plus the consumer's reconcile is
    enough for one consumer. A second consumer that cannot reconcile would be the
    trigger to write these through an outbox table, as order-service does.
+   **Answered 2 Dec 2026:** no outbox for now; that trigger stands.
 2. **These routes move with the course domain.** At the service split they belong to
    `course-service` unchanged; `ai-service` changes one base URL.

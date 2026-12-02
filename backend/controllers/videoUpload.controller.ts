@@ -23,8 +23,10 @@ import {
   requeueVideo,
   findVideoThumbnail,
   updateLessonWithPreview,
+  freePreviewFor,
   MAX_PREVIEWS_PER_COURSE,
 } from '../services/video.service';
+import { VideoStatus } from '@prisma/client';
 import {
   THUMBNAIL_REDIRECT_HEADERS,
   isThumbnailKeyFor,
@@ -215,16 +217,16 @@ export const getVideo = catchAsyncError(
 
     // The first lesson of a published course is free for anyone, logged out included (D7). Past
     // that: owner/admin always; a preview for any logged-in user; else enrolled.
-    const published = !!video.Course?.isPublished;
-    const isFirstLesson =
-      published && video.status === 'READY' && !!video.courseId &&
+    const published = video.Course?.isPublished === true;
+    const isFirstReadyLesson =
+      published && video.status === VideoStatus.READY && !!video.courseId &&
       (await findFirstReadyLessonId(video.courseId)) === video.id;
-    if (!isFirstLesson) {
+    const free = freePreviewFor({ published, isFirstReadyLesson, isPreview: video.isPreview });
+    if (free !== 'ANYONE') {
       if (!req.user) return next(new ErrorHandler(401, 'Log in to watch this lesson'));
       const isOwner = video.userId === req.user.id;
       const isAdmin = req.user.role === 'ADMIN';
-      const openPreview = video.isPreview && published;
-      if (!isOwner && !isAdmin && !openPreview) {
+      if (!isOwner && !isAdmin && free !== 'LOGGED_IN') {
         const enrolled = video.courseId ? await isEnrolled(req.user.id, video.courseId) : false;
         if (!enrolled) {
           return next(new ErrorHandler(403, 'You must be enrolled to view this video'));

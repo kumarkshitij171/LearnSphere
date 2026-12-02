@@ -420,6 +420,18 @@
         },
         "studyProgress": {
           "type": "boolean"
+        },
+        "aiTutor": {
+          "description": "Show the AI tutor tab on the lesson page. Absent means off. Display only: ai-service refuses tutor calls itself unless AI_TUTOR_ENABLED is set.",
+          "type": "boolean"
+        },
+        "aiVoice": {
+          "description": "Show the tutor's microphone button. Absent means off. Display only: ai-service refuses voice sessions itself unless AI_VOICE_ENABLED is set.",
+          "type": "boolean"
+        },
+        "lessonCheck": {
+          "description": "Offer the practice check when a lesson ends. Absent means off. Display only: the course's own setting and ai-service still decide.",
+          "type": "boolean"
         }
       }
     },

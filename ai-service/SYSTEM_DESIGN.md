@@ -1,7 +1,9 @@
 # AI Service — System Design
 
-Status: **design for review — no code written (24 Nov 2026).** Implementation waits for
-your reaction, then proceeds phase by phase (Part III).
+Status: **Phases 0 and 1 agreed (2 Dec 2026). Phase 0 built and verified on
+`feat/ai-service` (2 Dec 2026); Phase 1 next.**
+Phases 2a–5 and Parts IV–V are still for review: their decisions (D6, D10, D12–D16) and
+the rest of §19 are settled when those phases start.
 Owner: LearnSphere platform. Ports `8087` (API) and `8088` (voice agent health).
 Stack: **Python 3.12 / FastAPI**, managed with `uv`. Voice on **LiveKit Agents 1.8.x**
 (upstream, not a fork) against **LiveKit Cloud**.
@@ -31,7 +33,7 @@ flagged for your reaction:
 | D6 | Citations are **server-issued passage ids** (`[S3]`), never timestamps the model writes. A citation the model invents is dropped, so a time link always points at real speech | §8.3 |
 | D7 | AI features are switched off **on the server** (`AI_*_ENABLED`) as well as hidden in the UI config. UI-config toggles are display only, and these features cost money per call | §11.4 |
 | D8 | The pgvector extension is installed **into schema `ai`**, so nothing appears in `public`, which Prisma manages | §13 |
-| D9 | AI features are for viewers with **full access** (enrolled, instructor, admin), not for free-preview viewers | §11.2, Q6 |
+| D9 | AI features are for viewers with **full access** (enrolled, instructor, admin), not for free-preview viewers — **except captions**, which anyone who can watch the lesson gets, the free first lesson logged out included (amended 2 Dec 2026, Q6) | §11.2, Q6 |
 | D10 | The course is **searched before every answer, in code**, with no model call; the model's search tool is for follow-ups | §20.2 |
 | D11 | **No approximate vector index.** Every search is inside one course, so an exact scan is fast and misses nothing | §20.2 |
 | D12 | A free-text grade is derived from **evidence**: the grader lists the key points covered with quotes from the answer, code checks the quotes and counts | §21, §9.3 |
@@ -39,6 +41,12 @@ flagged for your reaction:
 | D14 | The agent is a **graph of nodes stored as data** and edited on a canvas (the builder you showed): each node has its own system prompt, and paths between nodes are how the conversation switches context. A node runs as a LiveKit `Agent`, a path as a hand-off; no separate graph framework | §25, Q7 |
 | D15 | The graph, prompts and tunables live in **one versioned agent-config document**: draft, test, publish, roll back. The rules the system depends on sit in a fixed frame an edit cannot remove | §26 |
 | D16 | Every turn writes a **trace**. Admins can read what students asked in traces for 30 days, and the Tutor tab says so | §28, §11.3 |
+
+**Agreed 2 Dec 2026**, before Phase 0: D1–D5, D7, D8 and D11 as written; D9 as amended
+above; and four low-level fixes found while reviewing the code — reconcile tells a deleted
+lesson from one being re-transcoded (§7.1), a missing processed playlist fails at once as
+`SOURCE_MISSING` (§16), admin writes leave an audit row (§14.4), and the Python gate is
+`ruff`, `mypy --strict` and `pytest` (§18).
 
 **How to read this.** Parts I–III are what is built and in what order. **Part IV is how
 the AI behaves**: retrieval (RAG), how answers are kept honest, what the model is given
@@ -132,10 +140,11 @@ brain, and scale independently:
 
 ## 4. The product surface
 
-**Student** (full access only, D9):
+**Student** (full access only, D9 — captions excepted):
 
-1. **Captions and transcript** — captions in the player; a Transcript tab where a click
-   seeks the video; the lesson summary and key points with their times.
+1. **Captions and transcript** — captions in the player, for anyone who can watch the
+   lesson (free previews and the free first lesson included); a Transcript tab where a
+   click seeks the video; the lesson summary and key points with their times.
 2. **Tutor, typing** — a Tutor tab. Knows the course, the lesson and the student's
    current time. Answers cite passages as time links. Off-course questions are answered
    from general knowledge under an explicit "Outside this course" label.
@@ -240,8 +249,14 @@ Lesson shape (both lesson routes):
 { videoId, courseId, title, description: string|null, duration: number|null,
   status, hlsMasterPath: string|null, readyAt: string|null, createdAt,
   position: number|null,                          // 1-based over READY lessons, createdAt order
-  course?: { id, title, isPublished, instructorId } }   // by-id route only
+  course?: { id, title, isPublished, instructorId },    // by-id route only
+  freePreview?: 'ANYONE' | 'LOGGED_IN' | null }         // by-id route only (§11.2)
 ```
+
+`freePreview` says who may watch the lesson **without** full access, computed by the
+backend with the same rule its playback route uses: `ANYONE` for the first lesson of a
+published course (logged out included), `LOGGED_IN` for an instructor-picked preview,
+`null` otherwise. This service applies the fact and never re-derives it.
 
 ### 6.3 REST API — served
 
@@ -251,7 +266,7 @@ message }` (§16). Bodies in §15.
 
 | Method + path | Who | Purpose |
 |---|---|---|
-| `GET /lessons/:videoId/transcript` | access | status, segments, summary |
+| `GET /lessons/:videoId/transcript` | anyone who can watch (§11.2): 401 logged out, 403 logged in | status, segments, summary |
 | `GET /courses/:courseId/conversation` | access | the active thread + last 50 messages, or `null` |
 | `POST /courses/:courseId/conversations` | access | start a new thread (archives the active one) |
 | `POST /conversations/:id/messages` | owner of thread | ask; **SSE** response (§8.4) |
@@ -311,9 +326,14 @@ message }` (§16). Bodies in §15.
 video.ready ──▶ consumer: upsert lesson_assets(videoId, readyAt) → PENDING, commit offset
 video.removed ─▶ consumer: mark REMOVED, delete derived rows (keep instructor edits on REPLACED)
 reconcile (startup + hourly) ─▶ list READY lessons from backend; PENDING any missing or newer;
-                                REMOVED any asset whose lesson is gone
+                                an asset absent from that list is looked up by id:
+                                404 → REMOVED as DELETED; exists but not READY → as REPLACED
 job runner ──▶ claim one PENDING/expired-lease row FOR UPDATE SKIP LOCKED → run stages → READY
 ```
+
+A lesson being re-transcoded is absent from the READY list too, so reconcile must never
+read "absent" as "deleted": that would delete the instructor's edits, which a replace
+keeps (§7.4).
 
 - **Versioning.** `lesson_assets.source_version = readyAt`. A `video.ready` with a
   `readyAt` not newer than the stored one is a duplicate and ignored.
@@ -562,6 +582,20 @@ access(user, course) = role == ADMIN
 
 Cached in process: allow 60 s, deny 10 s. Free-preview viewers are denied (D9). Every
 lesson-scoped route also checks that the lesson belongs to the course and is READY.
+
+**Captions are the exception** (D9 as amended, Q6). `GET /lessons/:videoId/transcript`
+serves anyone who can watch the lesson:
+
+```
+canWatch(user?, lesson) = access(user, lesson.course)
+                       || lesson.freePreview == 'ANYONE'                  // logged out too
+                       || (lesson.freePreview == 'LOGGED_IN' && user)
+```
+
+That route alone reads the token optionally, as the backend's `optionalAuth` does: no
+token is anonymous, a bad or expired one is 401 so the browser refreshes. A free
+lesson's text gives nothing away, and captions cost nothing to serve. The Transcript
+tab, the tutor and the lesson check stay full-access only.
 Messages, threads and attempts are readable by their owner only; a foreign id returns
 404, not 403, so its existence is not confirmed (the order-service rule).
 
@@ -771,6 +805,11 @@ usage_events (id bigserial, tenant_id, user_id, kind text,
               -- CHAT|VOICE|GRADING|GENERATION|ADMIN_TEST|EVAL
               model text, input_tokens int, output_tokens int, audio_ms int, chars int,
               video_id text, created_at)
+
+audit_events (id bigserial primary key, tenant_id, actor_id text, actor_role text,
+              action text,            -- LESSON_REPROCESS|RECONCILE, later the instructor edits
+              entity_type text, entity_id text, before jsonb, after jsonb, created_at)
+  -- append-only; written in the same transaction as the change (REVIEW.md §8)
 ```
 
 The agent config's three tables are in §26.4 and `turn_traces` in §28.
@@ -864,6 +903,7 @@ type Question = { id, kind: 'MCQ'|'SHORT', prompt, options?: { id: string, text:
 | Failure | Class | Result |
 |---|---|---|
 | S3 or network error, gateway 5xx or 429, backend 5xx | transient | retry with backoff (§7.1) |
+| the READY lesson's processed playlist or a segment is missing (404) | permanent | `FAILED / SOURCE_MISSING` at once; Reprocess after the transcoder rebuilds it |
 | no audio stream | terminal | `NO_AUDIO` |
 | ffmpeg cannot read the segments | permanent | `FAILED / CORRUPT_MEDIA` |
 | lesson unknown to the catalogue | terminal | `REMOVED` |
@@ -918,11 +958,15 @@ Dependencies (versions pinned in `uv.lock` at Phase 1): `fastapi`, `uvicorn`,
 | Layer | What |
 |---|---|
 | Unit (`pytest`) | token verifier against the same vectors as order-service's tests; access rule and its cache; chunker; VTT builder; citation registry (an invented id is dropped); quiz engine over every transition, resume, duplicate answer, expiry; selection; quota charging and refund |
-| Integration (Testcontainers, `pgvector/pgvector:pg15`) | migrations; hybrid retrieval returns the planted passage; ingestion end to end with a fake `Transcriber` fixture; a `video.removed` deletes derived rows and keeps stale instructor rows |
+| Integration (Testcontainers, `pgvector/pgvector:pg15-trixie`, as `docker-compose.yml`) | migrations; hybrid retrieval returns the planted passage; ingestion end to end with a fake `Transcriber` fixture; a `video.removed` deletes derived rows and keeps stale instructor rows |
 | Turn runner (fake `llm.LLM`) | tool loop stops at 3 rounds; tools cannot reach another course; a path switches node once and only once per turn; SSE event order; a marker split across chunks never reaches the client; INCOMPLETE on a cut stream; a retried `clientMessageId` charges quota once |
 | Agent config | the default document passes its own schema; every validation rule of §26.3 has a failing case; publish on a stale base is refused; roll back appends a version |
 | Voice | LiveKit Agents' test helpers: the agent greets, answers with a citation, never speaks a marker, hands off on a path and back, ends at `maxSeconds` |
 | Evals | §24: retrieval runs in CI with no model; answer, quiz and grader runs are started by an admin because they cost money |
+
+**The gate** (REVIEW.md gains an ai-service section with it): `uv run ruff check`,
+`uv run ruff format --check`, `uv run mypy` (strict) and `uv run pytest`. Integration
+tests skip without Docker, as order-service's do.
 
 ---
 
@@ -931,32 +975,46 @@ Dependencies (versions pinned in `uv.lock` at Phase 1): `fastapi`, `uvicorn`,
 Each phase lands backend, ai-service and frontend together where it needs them, and is
 verified in the browser on local infra before the next starts.
 
-### Phase 0 — Groundwork (backend Part VI, no ai-service code)
+### Phase 0 — Groundwork (backend Part VI, no ai-service code) ✅ verified 2 Dec 2026
 
 - `Video.readyAt` (additive migration, backfilled from `updatedAt` for READY lessons)
 - `video.lifecycle` events from `markVideoProcessed`, `deleteVideoRecord`,
   `requeueVideo` and `deleteCourse`
-- `GET /internal/lessons/:videoId`, `GET /internal/lessons`
-- Postgres image → `pgvector/pgvector:pg15` (after a `pg_dump`); LocalStack untouched
+- `GET /internal/lessons/:videoId` (with `freePreview`, Q6), `GET /internal/lessons`
+- Postgres image → `pgvector/pgvector:pg15-trixie` (after a `pg_dump`); LocalStack
+  untouched. The trixie build because this volume's collation was recorded under glibc
+  2.41; the bare `pg15` tag is bookworm (2.36) and would report a collation mismatch
 - UI-config flags `aiTutor`, `aiVoice`, `lessonCheck` (default false)
 - **Verify:** upload, replace and delete a lesson → the three events in Kafka UI with
   the right `readyAt`; backend Jest passes; every app still starts; `CREATE EXTENSION`
   works in a scratch schema
+- **Verified:** on local infra, a new lesson's `video.ready` carried its `readyAt` to the
+  millisecond; a repeated READY callback published nothing, and five concurrent READY
+  callbacks against real Postgres published exactly one; a replace published
+  `REPLACED` and then a `video.ready` with a later `readyAt`, in order on one partition;
+  a retry published `RETRANSCODE`; a lesson delete and a course delete published
+  `DELETED` for each lesson; all seen in Kafka UI. The internal routes answered live:
+  `ANYONE` for a published course's first lesson, `LOGGED_IN` for a preview, and a
+  keyset walk of every READY lesson matched the database count (24). Backend Jest 373
+  (from 330), tsc clean; frontend lint, tsc, Vitest 46; all five apps start on the new
+  image; pgvector 0.8.7 installs into a scratch schema and nothing lands in `public`
 
 ### Phase 1 — Captions and transcript (no AI account)
 
 - ai-service skeleton: config, auth, access, Alembic, health, `README.md`, `CLAUDE.md`,
   `.env.sample`
-- root `Makefile`: an `ai` target that starts the processes, `8087` and `8088` in
-  `APP_PORTS`, a line in `stop-apps`; the root `CLAUDE.md` and `README.md` gain the
-  sixth service once it runs
+- root `Makefile`: an `ai` target that starts the api and the worker, `8087` in
+  `APP_PORTS` (`8088` arrives with the voice agent in Phase 3), a line in `stop-apps`;
+  the root `CLAUDE.md` and `README.md` gain the sixth service once it runs
 - worker: consumer, job runner, reconcile, audio, transcribe, index
-- `GET /lessons/:videoId/transcript`; instructor lesson status
-- frontend: `aiClient`, captions `<track>`, Transcript tab with click-to-seek, Studio status
+- `GET /lessons/:videoId/transcript` (anyone who can watch, §11.2); instructor lesson status
+- frontend: `aiClient`, captions `<track>` (the preview player too), Transcript tab with
+  click-to-seek, Studio status
 - `/admin/ai` Overview, lessons only: ready, processing, failed, oldest waiting, Reprocess
 - **Verify:** an existing lesson gets captions after reconcile; a new upload gets them
-  on its own; a replaced lesson's captions change; a non-enrolled user gets 403; time
-  taken per minute of audio recorded in the README
+  on its own; a replaced lesson's captions change; the free first lesson shows captions
+  logged out; a logged-in viewer who cannot watch the lesson gets 403; time taken per
+  minute of audio recorded in the README
 
 ### Phase 2a — Tutor by typing, and summaries
 
@@ -1045,6 +1103,8 @@ instructor can set per course.
    GPU node that makes larger, multilingual models practical?
 6. **AI on free previews** (D9): off for now. Should a non-buyer previewing a lesson
    get captions at least? Captions cost nothing to serve.
+   **Answered 2 Dec 2026:** yes — captions for anyone who can watch the lesson, the free
+   first lesson logged out included; everything else stays full-access (§11.2).
 7. **LangGraph or LiveKit's own agents to run the graph?** I recommend LiveKit's
    (D14): one `Agent` per node and hand-off per path is its native shape. If your team
    already runs LangGraph graphs in production and wants the same here, the canvas,

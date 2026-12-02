@@ -41,6 +41,13 @@ Where a service doc and a root doc disagree about that service's *internals*, th
 - **Frontend** — pages (home, login, signup, verify, dashboard, admin, courses/new, courses/[id], courses/[id]/manage), typed API layer (axios + single-flight auto-refresh), `hls.js` player with the native-HLS branch for Safari.
 - **Public course pages — Phases 0, 1, 3** (`backend/SYSTEM_DESIGN.md` Part V): the instructor's email is out of every course response; `/courses/[id]` is public (`optionalAuth`), and a viewer without access gets an id-free curriculum whose thumbnails stream from `GET /courses/:id/lessons/:position/thumbnail`. Login, signup and verify honour a same-origin `?next=`. **Free previews:** an instructor marks up to 2 lessons of a paid course (`Video.isPreview`, cap enforced under a row lock); any logged-in user can play them. Phase 2 (usernames, instructor profiles) is next.
 
+- **AI service — Phase 0** (`ai-service/SYSTEM_DESIGN.md` Part III, backend Part VI; 2 Dec 2026, on `feat/ai-service`):
+  `Video.readyAt`; Kafka `video.lifecycle` (`video.ready` on a transition into READY, `video.removed` on delete, replace,
+  retry and course delete, best-effort); `GET /internal/lessons[/:videoId]` with `position` and `freePreview`; Postgres on
+  `pgvector/pgvector:pg15-trixie`; UI-config flags `aiTutor`, `aiVoice`, `lessonCheck` (off). Verified on local infra.
+  Phase 1 (the `ai-service/` Python service: captions and transcript) is next. Captions go to anyone who can watch a
+  lesson, the free first lesson logged out included; every other AI feature is full-access only (Q6, 2 Dec 2026).
+
 **Gaps / built-but-not-wired**
 - **SQS→Kafka bridge** — `startSQSConsumer` is *defined but never invoked*. The Kafka event currently originates from the backend `confirm` call, not from S3 events. **Planned: to be wired up later — keep as reference, do not delete.**
 - **BullMQ + Redis job queue** — *not used* (`bullmq` imported nowhere; only `ioredis` for OTP). **Planned for later — keep as reference.**
@@ -149,7 +156,7 @@ This spans backend + video-transcoder + S3/SQS/Kafka. End to end (`backend/route
 2. **Direct upload** — frontend PUTs the file straight to S3 (LocalStack locally, real AWS in prod).
 3. **Confirm** — `POST /api/v1/video-upload/` saves metadata (Prisma `Video`, status `UPLOADED`) and **publishes a Kafka `video.uploaded` event** (`services/kafka.service.ts`).
 4. **Transcode** — `video-transcoder` consumes Kafka, downloads from S3, probes the source and builds a source-aware ladder (top rung at the source's size up to 2160p, never upscaled), encodes each rendition to HLS, writes `master.m3u8` and `poster.jpg`, uploads to the processed bucket under `{videoId}/`. (S3 ObjectCreated → SQS → Kafka bridging also exists via `services/sqs.service.ts`, which unwraps SNS-style envelopes that LocalStack adds.)
-5. **Callback** — transcoder calls back `POST /api/v1/video-upload/:videoId/processed`, authenticated by an **API key** (`X-Transcoder-Api-Key` header, env `TRANCODER_API_KEY` — note the misspelling), to set status `READY` + `hlsMasterPath` (plus `duration` and `resolutions`), or `FAILED` with `error` + `errorCode` (`CORRUPT_OR_UNSUPPORTED` / `SOURCE_MISSING` / `GAVE_UP` / `UNKNOWN`, stored in `Video.metadata`).
+5. **Callback** — transcoder calls back `POST /api/v1/video-upload/:videoId/processed`, authenticated by an **API key** (`X-Transcoder-Api-Key` header, env `TRANCODER_API_KEY` — note the misspelling), to set status `READY` + `hlsMasterPath` (plus `duration` and `resolutions`), or `FAILED` with `error` + `errorCode` (`CORRUPT_OR_UNSUPPORTED` / `SOURCE_MISSING` / `GAVE_UP` / `UNKNOWN`, stored in `Video.metadata`). The first READY for a lesson's content sets `Video.readyAt` and publishes `video.ready` on `video.lifecycle` for ai-service; deletes, replaces and retries publish `video.removed` (`backend/CLAUDE.md`).
 6. **Playback** — `GET /api/v1/video-upload/:videoId` returns metadata/playback URL; frontend plays HLS via `hls.js` (`frontend/src/lib/player.tsx`).
 
 `VideoStatus`: `UPLOADED → TRANSCODING → READY/FAILED`. Per-resolution `VideoTranscodeJob` rows track `QUEUED → PROCESSING → COMPLETED/FAILED`.
@@ -171,7 +178,7 @@ Multi-tenant by design: `NotificationApiFilter` requires an `X-Tenant-Id` header
 ## Local Infrastructure (docker-compose.yml)
 | Service | Port | Notes |
 |---|---|---|
-| Postgres | 5434→5432 | `testUser` / `mysecretpassword` / `testDB` |
+| Postgres | 5434→5432 | `testUser` / `mysecretpassword` / `testDB`. Image `pgvector/pgvector:pg15-trixie` (pgvector for ai-service's schema `ai`) |
 | Redis | 6379 | password `local` |
 | Kafka (KRaft) | 9092 (host), 29092 (internal) | UI at :8080 |
 | LocalStack (S3+SQS+SNS) | 4566 | local AWS; replaced MinIO. Also `localstack-file.yml` variant |

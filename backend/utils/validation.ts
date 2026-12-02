@@ -1,4 +1,5 @@
 import Joi from 'joi';
+import { VideoStatus } from '@prisma/client';
 import ErrorHandler from './ErrorHandler';
 
 // User registration validation schema
@@ -193,6 +194,36 @@ export const transcodeReportExtras = (body: Record<string, unknown> = {}) => {
         errorCode: pick<TranscodeErrorCode>('errorCode'),
         ignored
     };
+};
+
+// ai-service's lesson listing (SYSTEM_DESIGN.md Part VI §26.3): one course whole, or every READY
+// lesson a page at a time.
+export const LESSON_PAGE_DEFAULT = 100;
+export const LESSON_PAGE_MAX = 500;
+
+export interface CatalogueLessonsQuery {
+    courseId?: string;
+    status?: typeof VideoStatus.READY;
+    cursor?: string;
+    limit: number;
+}
+
+export const catalogueLessonsQuery = Joi.object<CatalogueLessonsQuery, true>({
+    courseId: Joi.string().max(64),
+    status: Joi.string().valid(VideoStatus.READY),
+    cursor: Joi.string().max(256),
+    limit: Joi.number().integer().min(1).max(LESSON_PAGE_MAX).default(LESSON_PAGE_DEFAULT)
+});
+
+export const lessonIdParams = Joi.object<{ videoId: string }, true>({
+    videoId: Joi.string().max(64).required()
+});
+
+// Validates and returns the schema's own type, so a handler never re-casts req.query or req.body.
+export const parseWith = <T>(schema: Joi.ObjectSchema<T>, input: unknown): T => {
+    const { error, value } = schema.validate(input, { abortEarly: false, stripUnknown: true });
+    if (error) throw new ErrorHandler(400, error.details.map((d) => d.message).join('. '));
+    return value;
 };
 
 // Validation middleware

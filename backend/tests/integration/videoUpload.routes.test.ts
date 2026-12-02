@@ -1,5 +1,6 @@
 jest.mock('../../services/kafka.service', () => ({
   publishVideoUploaded: jest.fn().mockResolvedValue(undefined),
+  publishVideoLifecycle: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: jest.fn().mockResolvedValue('https://storage.example/signed-upload'),
@@ -9,6 +10,7 @@ import request from 'supertest';
 import { PrismaClient } from '@prisma/client';
 import { buildTestApp } from '../helpers/testApp';
 import { generateAccessToken } from '../../services/user.service';
+import { publishVideoLifecycle } from '../../services/kafka.service';
 
 const app = buildTestApp();
 const prisma: any = new PrismaClient();
@@ -96,6 +98,16 @@ describe('POST /video-upload (confirm)', () => {
       expect(deleted).not.toContain('victim/original.mp4');
       warn.mockRestore();
     });
+
+    it('announces the deleted lesson on video.lifecycle', async () => {
+      s3.on(DeleteObjectCommand).resolves({});
+      prisma.video.findUnique.mockResolvedValue({ id: VID, userId: 'u1', courseId: 'c1', originalKey: `${VID}/original.mp4`, thumbnail: null });
+      await request(app).delete(`/api/v1/video-upload/${VID}`).set('Cookie', cookie('INSTRUCTOR', 'u1')).expect(200);
+      expect(publishVideoLifecycle).toHaveBeenCalledWith({ eventType: 'video.removed', videoId: VID, courseId: 'c1', reason: 'DELETED' });
+      expect(prisma.video.delete.mock.invocationCallOrder[0]).toBeLessThan(
+        (publishVideoLifecycle as jest.Mock).mock.invocationCallOrder[0]
+      );
+    });
   });
 });
 
@@ -146,11 +158,37 @@ describe('POST /video-upload/:videoId/processed (transcoder callback)', () => {
     { label: '720p', width: 1280, height: 720, bandwidth: 3_124_000 },
   ];
 
+  // The lesson is already READY here, so a READY report is a repeat: the plain update, no event.
   beforeEach(() => {
     prisma.video.findUnique.mockResolvedValue({ id: 'vid-1', status: 'READY', hlsMasterPath: 'vid-1/master.m3u8' });
+    prisma.video.updateMany.mockResolvedValue({ count: 0 });
     prisma.video.update.mockResolvedValue({});
   });
   const written = () => prisma.video.update.mock.calls[0][0].data;
+
+  it('announces video.ready once, with the new readyAt, when the lesson becomes READY', async () => {
+    const readyAt = new Date('2026-12-02T10:00:00.000Z');
+    prisma.video.findUnique
+      .mockResolvedValueOnce({ id: 'vid-1', status: 'TRANSCODING' })
+      .mockResolvedValueOnce({ id: 'vid-1', courseId: 'c1', status: 'READY', hlsMasterPath: 'vid-1/master.m3u8', duration: 62, readyAt });
+    prisma.video.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await request(app).post(url).set(key).send({ status: 'READY', hlsMasterPath: 'vid-1/master.m3u8', duration: 62 });
+
+    expect(res.status).toBe(200);
+    expect(prisma.video.updateMany.mock.calls[0][0].where).toEqual({ id: 'vid-1', status: { not: 'READY' } });
+    expect(publishVideoLifecycle).toHaveBeenCalledTimes(1);
+    expect(publishVideoLifecycle).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'video.ready', videoId: 'vid-1', courseId: 'c1', readyAt: '2026-12-02T10:00:00.000Z', duration: 62,
+    }));
+  });
+
+  it('announces nothing for a repeated READY, TRANSCODING or FAILED report', async () => {
+    await request(app).post(url).set(key).send({ status: 'READY', hlsMasterPath: 'vid-1/master.m3u8' }).expect(200);
+    await request(app).post(url).set(key).send({ status: 'TRANSCODING' }).expect(200);
+    await request(app).post(url).set(key).send({ status: 'FAILED', error: 'x' }).expect(200);
+    expect(publishVideoLifecycle).not.toHaveBeenCalled();
+  });
 
   it('rejects a call without the transcoder API key', async () => {
     const res = await request(app).post(url).send({ status: 'TRANSCODING' });
@@ -247,8 +285,12 @@ describe('replace and retry a lesson', () => {
     const res = await request(app).post('/api/v1/video-upload/vid-1/retry').set('Cookie', cookie('INSTRUCTOR', 'u1'));
     expect(res.status).toBe(200);
     expect(res.body.video.status).toBe('UPLOADED');
-    expect(prisma.video.update.mock.calls[0][0].data).toMatchObject({ status: 'UPLOADED', hlsMasterPath: null, duration: null });
+    expect(prisma.video.update.mock.calls[0][0].data).toMatchObject({ status: 'UPLOADED', hlsMasterPath: null, readyAt: null, duration: null });
     expect(publishVideoUploaded).toHaveBeenCalledWith(expect.objectContaining({ videoId: 'vid-1', key: 'vid-1/original.mp4' }));
+    expect(publishVideoLifecycle).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'video.removed', videoId: 'vid-1', reason: 'RETRANSCODE' }));
+    expect((publishVideoLifecycle as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (publishVideoUploaded as jest.Mock).mock.invocationCallOrder[0]
+    );
   });
 
   it('only retries failed lessons', async () => {
@@ -298,8 +340,9 @@ describe('replace and retry a lesson', () => {
       .set('Cookie', cookie('INSTRUCTOR', 'u1'))
       .send({ mimeType: 'video/mp4', fileName: 'new.mp4', fileSize: 10 });
     expect(res.status).toBe(200);
-    expect(prisma.video.update.mock.calls.at(-1)[0].data).toMatchObject({ mimeType: 'video/mp4', fileName: 'new.mp4', fileSize: 10, status: 'UPLOADED' });
+    expect(prisma.video.update.mock.calls.at(-1)[0].data).toMatchObject({ mimeType: 'video/mp4', fileName: 'new.mp4', fileSize: 10, status: 'UPLOADED', readyAt: null });
     expect(publishVideoUploaded).toHaveBeenCalledTimes(1);
+    expect(publishVideoLifecycle).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'video.removed', videoId: 'vid-1', reason: 'REPLACED' }));
   });
 });
 

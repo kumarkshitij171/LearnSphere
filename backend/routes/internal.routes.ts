@@ -1,6 +1,11 @@
 import express from 'express';
 import { internalApiKeyAuth } from '../middleware/internalAuth';
-import { getCatalogueCourse, getCatalogueEnrollment } from '../controllers/internal.controller';
+import {
+  getCatalogueCourse,
+  getCatalogueEnrollment,
+  getCatalogueLesson,
+  listCatalogueLessons,
+} from '../controllers/internal.controller';
 
 const router = express.Router();
 
@@ -9,5 +14,7 @@ router.use(internalApiKeyAuth);
 
 router.get('/courses/:courseId', getCatalogueCourse);
 router.get('/enrollments/:userId/:courseId', getCatalogueEnrollment);
+router.get('/lessons', listCatalogueLessons);
+router.get('/lessons/:videoId', getCatalogueLesson);
 
 export default router;

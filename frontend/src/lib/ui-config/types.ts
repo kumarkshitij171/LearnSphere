@@ -62,7 +62,15 @@ export interface UiConfig {
     finalCta: { heading: TwoToneHeading; body: string; ctaLabel: string; ctaHref: string };
   };
   auth: { heading: TwoToneHeading; points: string[] };
-  features: { purchases: boolean; instructorRequests: boolean; studyProgress: boolean };
+  // The AI flags are optional so versions published before them stay valid: absent means off.
+  features: {
+    purchases: boolean;
+    instructorRequests: boolean;
+    studyProgress: boolean;
+    aiTutor?: boolean;
+    aiVoice?: boolean;
+    lessonCheck?: boolean;
+  };
   copy: { courseLocked: string; purchasesPaused: string; emptyCatalogue: string };
   announcement: { enabled: boolean; message: string; tone: 'info' | 'success' | 'warning'; href: string | null };
 }

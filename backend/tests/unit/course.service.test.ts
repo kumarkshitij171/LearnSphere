@@ -1,3 +1,7 @@
+jest.mock('../../services/kafka.service', () => ({
+  publishVideoLifecycle: jest.fn().mockResolvedValue(undefined),
+}));
+
 import { PrismaClient } from '@prisma/client';
 import { mockClient } from 'aws-sdk-client-mock';
 import { DeleteObjectCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
@@ -13,6 +17,7 @@ import {
   listEnrolledCourses,
   deleteCourse,
 } from '../../services/course.service';
+import { publishVideoLifecycle } from '../../services/kafka.service';
 
 const prisma: any = new PrismaClient();
 
@@ -199,6 +204,23 @@ describe('deleteCourse', () => {
         { Bucket: 'course-assets', Key: lessonKey },
         { Bucket: 'raw-video', Key: 'v1/original.mp4' },
       ])
+    );
+  });
+
+  it('announces every lesson as removed, after the delete commits', async () => {
+    prisma.course.findUnique.mockResolvedValue({ id: 'c1', thumbnail: null });
+    prisma.video.findMany.mockResolvedValue([
+      { id: 'v1', originalKey: 'v1/original.mp4', thumbnail: null },
+      { id: 'v2', originalKey: 'v2/original.mp4', thumbnail: null },
+    ]);
+    await deleteCourse('c1');
+    expect(publishVideoLifecycle).toHaveBeenCalledTimes(1);
+    expect(publishVideoLifecycle).toHaveBeenCalledWith(
+      { eventType: 'video.removed', videoId: 'v1', courseId: 'c1', reason: 'DELETED' },
+      { eventType: 'video.removed', videoId: 'v2', courseId: 'c1', reason: 'DELETED' }
+    );
+    expect(prisma.$transaction.mock.invocationCallOrder[0]).toBeLessThan(
+      (publishVideoLifecycle as jest.Mock).mock.invocationCallOrder[0]
     );
   });
 

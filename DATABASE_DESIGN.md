@@ -157,7 +157,12 @@ there because the only query is the admin queue filtered by `PENDING`.
 **`Video`** — `id uuid`, `userId → User`, `courseId? → Course`, `originalKey`,
 `title`, `description?`, `duration?`, `fileName?`, `fileSize?`, `mimeType`,
 `status VideoStatus`, `hlsMasterPath?`, `resolutions Json?`, `metadata Json?`,
-timestamps.
+`readyAt?`, timestamps.
+
+- `readyAt` (2 Dec 2026, `backend/SYSTEM_DESIGN.md` Part VI D2) is the version of the
+  lesson's content: set on the transition into READY, cleared on a replace or retry,
+  backfilled from `updatedAt` for lessons READY before it existed. `video.lifecycle`
+  carries it to ai-service; `updatedAt` cannot serve, since a title edit moves it.
 
 - **Planned** (`backend/SYSTEM_DESIGN.md` Part V): `isPreview Boolean @default(false)`,
   at most 2 per paid course, enforced under a lock on the `Course` row.
@@ -249,7 +254,8 @@ lists are in `ai-service/SYSTEM_DESIGN.md` §14, §26.4 and §28.
 | Control | `agent_config_versions`, `agent_config_state`, `agent_config_draft`, `turn_traces` |
 
 - **pgvector is an add-on to this Postgres, not another database.** The image
-  becomes `pgvector/pgvector:pg15` — the same major version on the same data
+  is `pgvector/pgvector:pg15-trixie` since 2 Dec 2026 (the trixie build matches the
+  glibc this volume's collation was recorded under) — the same major version on the same data
   volume — and the extension is created inside the schema
   (`CREATE EXTENSION vector WITH SCHEMA ai`), so nothing appears in `public`.
 - **No vector index.** Every search is inside one course. Postgres finds the

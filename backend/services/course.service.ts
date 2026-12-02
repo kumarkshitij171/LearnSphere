@@ -2,6 +2,8 @@ import { prisma } from '../utils/prisma';
 import { Prisma, EnrollmentSource } from '@prisma/client';
 import { deleteVideoS3Artifacts } from './s3.service';
 import { removeThumbnail } from './asset.service';
+import { publishVideoLifecycle, type VideoRemovedEvent } from './kafka.service';
+import { LESSON_ORDER } from './video.service';
 
 // Course responses reach any viewer, so the instructor's email never rides along.
 const instructorSelect = { id: true, name: true, avatar: true };
@@ -82,9 +84,7 @@ export const getCourseById = (courseId: string, opts: { withVideos?: boolean } =
     where: { id: courseId },
     include: {
       instructor: { select: instructorSelect },
-      videos: opts.withVideos
-        ? { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }
-        : false,
+      videos: opts.withVideos ? { orderBy: LESSON_ORDER } : false,
     },
   });
 
@@ -93,7 +93,7 @@ export const getCourseById = (courseId: string, opts: { withVideos?: boolean } =
 export const findPublishedLessonAt = async (courseId: string, position: number) => {
   const [lesson] = await prisma.video.findMany({
     where: { courseId, status: 'READY', Course: { isPublished: true } },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    orderBy: LESSON_ORDER,
     skip: position - 1,
     take: 1,
     select: { id: true, thumbnail: true, updatedAt: true },
@@ -106,7 +106,7 @@ export const findFirstReadyLessonId = async (courseId: string) =>
   (
     await prisma.video.findFirst({
       where: { courseId, status: 'READY' },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      orderBy: LESSON_ORDER,
       select: { id: true },
     })
   )?.id ?? null;
@@ -161,6 +161,13 @@ export const deleteCourse = async (courseId: string) => {
     prisma.course.delete({ where: { id: courseId } }),
   ]);
 
+  const removed: VideoRemovedEvent[] = videoIds.map((videoId) => ({
+    eventType: 'video.removed',
+    videoId,
+    courseId,
+    reason: 'DELETED',
+  }));
+  await publishVideoLifecycle(...removed);
   await Promise.allSettled([
     removeThumbnail('course', courseId, course?.thumbnail),
     ...videos.map((v) => deleteVideoS3Artifacts(v.originalKey, v.id)),

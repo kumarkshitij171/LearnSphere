@@ -49,7 +49,7 @@ this system.
 | `video-transcoder/` | Node + TypeScript (ESM, tsx), FFmpeg | 7000 | Transcode `video.uploaded` → HLS; serve HLS from S3 | **Working** |
 | `order-service/` | Spring Boot / Java | 8086 | `Order`, `Payment`, `Refund` | **Scaffold only** |
 | `notification-service/` | Spring Boot 4.0.3 / Java 21 | 8085 | Every outbound message to a human | **Phase 1 written, build unverified** |
-| `ai-service/` | Python 3.12 / FastAPI, LiveKit Agents | 8087 | Lesson transcripts, the course search index, summaries and quiz questions; tutor conversations and lesson checks; the agent graph and its prompts | **Designed 24 Nov 2026 — no code** |
+| `ai-service/` | Python 3.12 / FastAPI, LiveKit Agents | 8087 | Lesson transcripts, the course search index, summaries and quiz questions; tutor conversations and lesson checks; the agent graph and its prompts | **Phase 0 done 2 Dec 2026** (backend groundwork: `video.lifecycle`, lesson lookups, pgvector image); Phase 1 next, on `feat/ai-service` |
 
 Two services are Node, two are Spring, one is Next.js. That is a deliberate
 polyglot split rather than an accident: the IO-bound, S3-and-FFmpeg-shaped work
@@ -110,7 +110,7 @@ Diagram: `docs/diagrams/02-current-topology.eraser`.
      │                                  ├─▶ Postgres :5434   (Prisma, schema public)
      │                                  ├─▶ Redis :6379      (OTP, session)
      │                                  ├─▶ LocalStack :4566 (S3 presign + put)
-     │                                  └─▶ Kafka :9092      (produce video.uploaded)
+     │                                  └─▶ Kafka :9092      (produce video.uploaded, video.lifecycle)
      │                                            │
      │                                            ▼
      └──HLS GET──────────────▶  video-transcoder :7000  (consume, FFmpeg, S3 r/w,
@@ -215,7 +215,7 @@ assumes. Diagram: `docs/diagrams/08-service-split.eraser`.
 | **BullMQ** | A dependency imported nowhere, kept deliberately. Only earns its place if a Node service needs delayed or scheduled jobs that Kafka models badly | unscheduled |
 | **Kubernetes (EKS) + Jenkins** | `deploy/` holds a Jenkinsfile and manifests that do not yet match reality (§8) | P5 |
 | **Python + FastAPI** | `ai-service`: an API, an ingestion worker and a voice agent from one codebase | ai-service Phase 1 |
-| **pgvector** | The `vector` type for course search, in schema `ai`. An add-on to the existing Postgres, not another database | ai-service Phase 0 |
+| **pgvector** | The `vector` type for course search, in schema `ai`. An add-on to the existing Postgres, not another database | Image in use since 2 Dec 2026 (`pgvector/pgvector:pg15-trixie`); the `ai` schema arrives in ai-service Phase 1 |
 | **faster-whisper, fastembed** | Lesson speech-to-text and embeddings, run locally with no account | ai-service Phase 1 |
 | **LiveKit Cloud + LiveKit Agents** | Voice sessions with the tutor, and its Inference gateway for the LLM, live speech-to-text and voices | ai-service Phase 2a (LLM), Phase 3 (voice) |
 | **React Flow** | The canvas of the admin agent builder | ai-service Phase 2b |

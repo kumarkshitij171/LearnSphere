@@ -234,7 +234,10 @@
   "features": {
     "purchases": true,
     "instructorRequests": true,
-    "studyProgress": true
+    "studyProgress": true,
+    "aiTutor": false,
+    "aiVoice": false,
+    "lessonCheck": false
   },
   "copy": {
     "courseLocked": "Buy this course to watch it.",

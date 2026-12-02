@@ -1899,7 +1899,7 @@ frontend files. Each phase lands with its ai-service phase, numbered as there.
 ### 36.1 The lesson page, `/courses/[id]`
 
 Only for viewers with full access (enrolled, the instructor, an admin). Everyone else
-keeps the buy panel and sees none of this.
+keeps the buy panel and sees none of this — apart from captions (§36.2).
 
 The right rail is `ProgressCard` then `LessonPlaylist` today. It becomes `ProgressCard`
 then one card with three tabs:
@@ -1918,6 +1918,11 @@ below the player; nothing else changes.
 The player's existing captions button appears once the lesson has a transcript. On/off
 is remembered on the device. While a lesson is still being transcribed there is no
 button, as today.
+
+Captions are for **anyone who can watch the lesson** (ai-service Q6, 2 Dec 2026): the
+free first lesson logged out, a preview for any logged-in viewer, and every lesson for
+full access. So the non-buyer's preview player loads them too, and like every request
+on that public page it is made only after `useOptionalUser` settles.
 
 ### 36.3 Transcript tab (Phase 1; summary in Phase 2)
 

@@ -89,6 +89,9 @@ model Video {
   metadata        Json? // Video metadata (codec, etc.)
   thumbnail       String? // S3 key of an instructor-uploaded thumbnail; null = the transcoder's poster
   isPreview       Boolean             @default(false) // free to watch for any logged-in user; at most 2 per paid course
+  /// When this content last became READY: the version ai-service ingests (SYSTEM_DESIGN.md Part VI D2).
+  /// Cleared when the lesson is re-queued for a replace or a retry.
+  readyAt         DateTime?
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   user            User               @relation(fields: [userId], references: [id])

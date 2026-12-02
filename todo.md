@@ -33,7 +33,7 @@ worth more than an optimistic tick.
 | `video-transcoder/` | **Working.** Phases 1, 2, 3a done: Kafka → probe → source-aware HLS ladder (up to 4K, never upscaled, portrait kept) + poster → S3 → callback; serves HLS from S3 |
 | `notification-service/` | **Phases 0–5 built** (email, FCM push, Twilio SMS, retry topics + DLQ + replay, Redis rate limits, metrics, seeding); the only email sender. Critical-message availability (§14) designed, not built |
 | `order-service/` | **Phases 1–6 built and verified on local infra** (mock end to end; Razorpay test mode in a browser; Stripe unit-tested only). Observability (§12.6) still owed |
-| `ai-service/` | **Designed 24 Nov 2026 — awaiting review; no code** |
+| `ai-service/` | **Phases 0–1 agreed 2 Dec 2026. Phase 0 (backend groundwork) done and verified on `feat/ai-service`; Phase 1 next** |
 | Tests | Jest (`backend/`), `node:test` (`video-transcoder/`), Vitest for `lib/` only (`frontend/`), Maven in both Spring services |
 | Observability | No metrics backend, no tracing |
 | Deployment | `deploy/` manifests do not describe this system |
@@ -295,13 +295,20 @@ instructors only (Q2), no thumbnail resizing yet (Q3).
 Design: `ai-service/SYSTEM_DESIGN.md` (what is built, how the AI works, agent control),
 `backend/SYSTEM_DESIGN.md` Part VI, `frontend/SYSTEM_DESIGN.md` Part X. Diagram:
 `docs/diagrams/10-ai-tutor.eraser`.
-**Designed 24 Nov 2026 — awaiting review; no code.**
+**Phases 0 and 1 agreed 2 Dec 2026** (D1–D5, D7, D8, D11; D9 amended so captions reach anyone who can
+watch a lesson). Phases 2a–5 still await review. Work is on branch `feat/ai-service`, not yet committed.
 
-- [ ] **Phase 0 — groundwork** (backend and infra, no AI code)
-  - [ ] `Video.readyAt`; `video.lifecycle` events (`video.ready`, `video.removed`)
-  - [ ] `GET /internal/lessons/:videoId` and `GET /internal/lessons`
-  - [ ] Postgres image → `pgvector/pgvector:pg15`, after a `pg_dump`; LocalStack untouched
-  - [ ] UI-config flags `aiTutor`, `aiVoice`, `lessonCheck`
+- [x] **Phase 0 — groundwork** (backend and infra, no AI code) — verified 2 Dec 2026
+  - [x] `Video.readyAt` (backfilled for 23 READY lessons); `video.lifecycle` events (`video.ready`, `video.removed`)
+  - [x] `GET /internal/lessons/:videoId` (with `position`, `freePreview`) and `GET /internal/lessons`
+  - [x] Postgres image → `pgvector/pgvector:pg15-trixie`, after a `pg_dump` (`.local/backups/`); LocalStack
+        untouched. Trixie, not the bare `pg15` tag: that one is bookworm and mismatches the volume's collation
+  - [x] UI-config flags `aiTutor`, `aiVoice`, `lessonCheck`
+  - **Verified:** upload → `video.ready` with the DB's `readyAt`; a repeated READY → nothing; five concurrent
+    READY callbacks (real Postgres) → exactly one; replace →
+    `REPLACED` then a later `video.ready`; retry → `RETRANSCODE`; lesson and course delete → `DELETED` per
+    lesson; all in Kafka UI. Internal routes live: `ANYONE`, `LOGGED_IN`, keyset walk = 24 READY lessons.
+    Jest 330 → 373, tsc clean; frontend lint/tsc/Vitest 46; all five apps start; pgvector 0.8.7 in a scratch schema
 - [ ] **Phase 1 — captions and transcript** (needs no AI account)
   - [ ] Service skeleton, Kafka consumer, job runner, reconcile
   - [ ] Audio from the processed bucket, local transcription, chunks and embeddings
@@ -324,8 +331,8 @@ Design: `ai-service/SYSTEM_DESIGN.md` (what is built, how the AI works, agent co
 - [ ] **Phase 5 — before real users**
   - [ ] Evals tab; sampled judge; usage and cost view; retention jobs; metrics and alerts
 
-Needs from you: answers to `ai-service/SYSTEM_DESIGN.md` §19, and the LiveKit Cloud URL,
-key and secret when Phase 2a starts.
+Needs from you: the rest of `ai-service/SYSTEM_DESIGN.md` §19 (Q6 is answered) when Phase 2a starts,
+and the LiveKit Cloud URL, key and secret then.
 
 ## Next — Git hooks with Husky
 

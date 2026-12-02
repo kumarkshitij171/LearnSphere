@@ -103,6 +103,10 @@ transcoder's copy and its unused client were deleted (`../DATABASE_DESIGN.md`
 changes touch this file alone. Enums: `Role`, `InstructorRequestStatus`,
 `EnrollmentSource`, `VideoStatus`, `JobStatus`.
 
+`Video.readyAt` (2 Dec 2026) is the version of a lesson's content for ai-service: set on
+the transition into READY, cleared by `requeueVideo`; the migration backfilled it from
+`updatedAt` for lessons already READY.
+
 Commerce fields added in Phase 0: `Course.currency` (default `INR`) and
 `Enrollment.orderId` / `source` / `revokedAt`. `source` defaults to `FREE` because
 every row that existed before commerce came from the free enrol endpoint. Refunds
@@ -131,10 +135,23 @@ silently allowing traffic.
   purchase again; the row is still returned so the caller can explain why. This is
   how order-service blocks someone buying a course they already own — the one
   duplicate no unique index can catch, since the previous order is `PAID`.
+- `GET /api/v1/internal/lessons/:videoId` — for ai-service: the lesson (no `originalKey`,
+  no uploader), its `course`, its `position` (1-based over the course's READY lessons) and
+  `freePreview`: `ANYONE` / `LOGGED_IN` / `null`, who may watch it without full access.
+- `GET /api/v1/internal/lessons?courseId=…[&status=READY]` lists one course whole;
+  `?status=READY[&cursor=&limit=]` walks every READY lesson by an opaque keyset cursor
+  (limit 100, max 500; `status=READY` required without `courseId`).
 
 This is the seam that lets the course domain move to its own service later
-(`order-service/SYSTEM_DESIGN.md` §2.1): order-service depends on this contract,
-never on the database.
+(`order-service/SYSTEM_DESIGN.md` §2.1): order-service and ai-service depend on this
+contract, never on the database.
+
+**One rule each, shared** (`SYSTEM_DESIGN.md` Part VI D5/D7): lesson order is
+`LESSON_ORDER` + `withPositions` (READY lessons by `createdAt, id`), and who may watch
+without full access is `freePreviewFor` — all in `services/video.service.ts`. Playback,
+the curriculum, the position thumbnails and the internal routes all use them; never
+re-derive either. Query and path params are parsed with `parseWith(schema, input)`
+(`utils/validation.ts`), which returns the schema's own type, so no cast is needed.
 
 ## Enrolment is granted by orders
 
@@ -224,6 +241,18 @@ deleted + 400. Deleting a lesson deletes a raw object only if it is that lesson'
 only `video/*` content types. (Found 29 Nov 2026: a client key let any instructor delete another
 instructor's upload — proven on local infra, then fixed.)
 
+**Lesson lifecycle events for ai-service** (`SYSTEM_DESIGN.md` Part VI). Topic
+`video.lifecycle` (`KAFKA_TOPIC_VIDEO_LIFECYCLE`), keyed by `videoId`, created beside
+`video.uploaded`. `publishVideoLifecycle` (`services/kafka.service.ts`) is **best-effort**:
+it logs a failure and never throws, because ai-service reconciles a lost event — unlike
+`publishVideoUploaded`, which rethrows.
+
+| Event | Published by |
+|---|---|
+| `video.ready` (`readyAt`, `hlsMasterPath`, `duration`) | `markVideoProcessed`, only on a **transition** into READY: a conditional `updateMany … status ≠ READY` sets `Video.readyAt`; a repeated READY report takes the plain update and publishes nothing |
+| `video.removed` · `DELETED` | `deleteVideoRecord`; `deleteCourse` (one per lesson, after its transaction) |
+| `video.removed` · `REPLACED` / `RETRANSCODE` | `requeueVideo` (with / without a new file), which also clears `readyAt`, before `video.uploaded` |
+
 `services/sqs.service.ts` exists and unwraps the SNS-style envelope LocalStack
 adds, but `startSQSConsumer` is **never invoked** — it is reference for a planned
 S3→SQS→Kafka bridge. Keep it; do not delete it. Same for `bullmq`: a dependency,
@@ -239,7 +268,10 @@ Jest + ts-jest under `tests/`, config in `jest.config.js` / `tsconfig.test.json`
 - Integration tests hit real routes through `tests/helpers/testApp.ts`, which
   builds the app **without the rate limiter**
 - Current coverage: auth (service/middleware/routes, `optionalAuth`), courses (incl. public read, position thumbnails, preview ids), admin,
-  instructor requests, s3, kafka, sqs, video (incl. preview cap and playback check), internal catalogue route, money
+  instructor requests, s3, kafka (incl. `video.lifecycle`), sqs, video (incl. preview cap, playback check and every lifecycle
+  publish), internal catalogue and lesson routes (incl. `freePreview` and the keyset walk), money
+- A test file that reaches `services/kafka.service` without mocking it will try a real broker and stall for seconds: mock
+  `publishVideoLifecycle` (and `publishVideoUploaded`) wherever lessons or courses are written or deleted
 - **Run `npx prisma generate` before `npm test`.** Without it `@prisma/client` ships
   stub types and every suite importing a route fails to *compile* — it looks like a
   broken test suite and is not one.

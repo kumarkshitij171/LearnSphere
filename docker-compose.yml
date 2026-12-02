@@ -2,7 +2,9 @@ version: "3.8"
 
 services:
   postgres:
-    image: postgres:15
+    # postgres:15 plus pgvector, for ai-service's schema `ai` (DATABASE_DESIGN.md §3.6). The trixie
+    # build: this volume's collation was recorded under glibc 2.41, and the bare `pg15` tag is bookworm.
+    image: pgvector/pgvector:pg15-trixie
     container_name: postgres_db
     restart: always
     environment:

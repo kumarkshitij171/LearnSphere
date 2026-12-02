@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Kafka, Producer } from 'kafkajs';
 
 const brokers = (process.env.KAFKA_BROKERS || 'localhost:9092').split(',');
@@ -18,24 +19,49 @@ export interface VideoUploadedEvent {
   resolutions?: string[];
 }
 
+// A lesson's content became new (`video.ready`) or went away (`video.removed`), for ai-service
+// (SYSTEM_DESIGN.md Part VI). Additive-only.
+export type VideoRemovedReason = 'DELETED' | 'REPLACED' | 'RETRANSCODE';
+
+export interface VideoReadyEvent {
+  eventType: 'video.ready';
+  videoId: string;
+  courseId: string | null;
+  readyAt: string;
+  hlsMasterPath: string;
+  duration: number | null;
+}
+
+export interface VideoRemovedEvent {
+  eventType: 'video.removed';
+  videoId: string;
+  courseId: string | null;
+  reason: VideoRemovedReason;
+}
+
+export type VideoLifecycleEvent = VideoReadyEvent | VideoRemovedEvent;
+
 const TOPIC_VIDEO_UPLOADED = process.env.KAFKA_TOPIC_VIDEO_UPLOADED || 'video.uploaded';
+const TOPIC_VIDEO_LIFECYCLE = process.env.KAFKA_TOPIC_VIDEO_LIFECYCLE || 'video.lifecycle';
 const TOPIC_PARTITIONS = Number(process.env.KAFKA_TOPIC_PARTITIONS) || 3;
+const TENANT_ID = process.env.TENANT_ID || 'learnsphere';
 
 let topicsEnsured = false;
 
-// Pre-creates the topic and waits for its partition leader so the first
+// Pre-creates the topics and waits for their partition leaders so the first
 // produce never races topic auto-creation ("does not host this topic-partition").
 export const ensureKafkaTopics = async (): Promise<void> => {
   if (topicsEnsured) return;
+  const topics = [TOPIC_VIDEO_UPLOADED, TOPIC_VIDEO_LIFECYCLE];
   const admin = kafka.admin();
   await admin.connect();
   try {
     await admin.createTopics({
-      topics: [{ topic: TOPIC_VIDEO_UPLOADED, numPartitions: TOPIC_PARTITIONS }],
+      topics: topics.map((topic) => ({ topic, numPartitions: TOPIC_PARTITIONS })),
       waitForLeaders: true,
     });
     topicsEnsured = true;
-    console.log(`[Kafka] Ensured topic '${TOPIC_VIDEO_UPLOADED}' (${TOPIC_PARTITIONS} partition(s))`);
+    console.log(`[Kafka] Ensured topics ${topics.map((t) => `'${t}'`).join(', ')} (${TOPIC_PARTITIONS} partition(s))`);
   } finally {
     await admin.disconnect();
   }
@@ -73,6 +99,32 @@ export const publishVideoUploaded = async (event: VideoUploadedEvent): Promise<v
   } catch (error) {
     console.error('[Kafka] Failed to publish video.uploaded:', error);
     throw error;
+  }
+};
+
+// Best-effort, unlike publishVideoUploaded: ai-service repairs a lost event with its reconcile
+// sweep, so a Kafka blip must never fail a transcoder callback or a delete. Keyed by videoId, so a
+// replace's removed-then-ready stays in order.
+export const publishVideoLifecycle = async (...events: VideoLifecycleEvent[]): Promise<void> => {
+  if (events.length === 0) return;
+  try {
+    const p = await getKafkaProducer();
+    await p.send({
+      topic: TOPIC_VIDEO_LIFECYCLE,
+      messages: events.map(({ eventType, ...fields }) => ({
+        key: fields.videoId,
+        value: JSON.stringify({
+          eventId: randomUUID(),
+          eventType,
+          occurredAt: new Date().toISOString(),
+          tenantId: TENANT_ID,
+          ...fields,
+        }),
+      })),
+    });
+  } catch (error) {
+    const ids = events.map((e) => e.videoId).join(', ');
+    console.error(`[Kafka] Failed to publish ${TOPIC_VIDEO_LIFECYCLE} for videoId=${ids}:`, error);
   }
 };
 

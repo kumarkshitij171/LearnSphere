@@ -56,6 +56,7 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 | B-045 | medium | frontend · a11y | The course hero's "Watch a free preview" button sits inside `CourseCover`, which is `aria-hidden` — screen readers cannot reach it | 2026-11-30 | open |
 | B-046 | low | backend · UX | A rate-limited sign-up or login shows "Request failed with status code 429". `authLimiter`'s `message` is a bare string (`app.ts:66`), so `getApiErrorMessage` finds no `message` field and falls back to axios's text. The verify and resend limiters already send `{ success, message }` | 2026-11-30 | open |
 | B-047 | low | video-transcoder · ABR | A low-bitrate source gets the same `BANDWIDTH` on every rung (the whiteboard lessons: 301000 on 1080p through 240p). `ladder.ts:89` caps each rung at the source's own bitrate, so on a slow link hls.js has nothing smaller to step down to. *Fix:* scale the cap by the rung's share of the source's pixels | 2026-11-30 | open |
+| B-048 | low | backend · transcoder | Replacing a lesson while its previous transcode is still running is allowed: the old job's READY report can mark the lesson READY on old or half-written renditions (and now announces `video.ready` for it), and can leave stale higher rungs behind. *Unverified* — found reading `requeueVideo` for ai-service Phase 0 | 2026-12-02 | open |
 
 ### Detail
 
@@ -95,6 +96,12 @@ puts `aria-hidden` on the whole cover; the course page renders its play / log-in
 they vanish from the accessibility tree (found while recording: `getByRole('button')` could not see it).
 *Fix:* keep `aria-hidden` on the decorative image and title only, and render the overlay controls
 outside it.
+
+**B-048 — replace during a transcode.** `confirmReplacement` (`backend/controllers/videoUpload.controller.ts`) does not
+check the lesson's status, and `requeueVideo` clears `{videoId}/` in the processed bucket before the new job starts, while the
+old job may still upload into it and report READY; the callback carries no job identity. ai-service ends up right (the new
+job's `video.ready` has a later `readyAt`), but a student could briefly play the old file. *Fix:* refuse a replace while
+`TRANSCODING` (409), or drop a report from a job that predates the requeue. Not reproduced.
 
 **B-025 — legacy presign route.** `routes/videoUpload.routes.ts` `/generate-presigned-url` →
 `generatePresignedURL` signs a PUT for `uploads/{userId}/{uuid}-{fileName}` with the client's own

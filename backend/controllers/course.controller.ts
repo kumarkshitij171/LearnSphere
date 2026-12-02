@@ -16,6 +16,8 @@ import {
   findCourseThumbnail,
   findPublishedLessonAt,
 } from '../services/course.service';
+import { withPositions } from '../services/video.service';
+import type { VideoStatus } from '@prisma/client';
 import {
   THUMBNAIL_REDIRECT_HEADERS,
   assetBucket,
@@ -47,7 +49,7 @@ type LessonRow = {
   id: string;
   title: string;
   duration: number | null;
-  status: string;
+  status: VideoStatus;
   isPreview?: boolean;
   updatedAt: Date | string;
 };
@@ -57,16 +59,14 @@ type LessonRow = {
 // first lesson's (free for anyone, D7) and an instructor-picked preview's for a logged-in viewer:
 // sending an id is what makes a lesson playable.
 const buildCurriculum = (courseId: string, videos: LessonRow[], loggedIn: boolean) =>
-  videos
-    .filter((v) => v.status === 'READY')
-    .map((v, i) => ({
-      position: i + 1,
-      title: v.title,
-      duration: v.duration ?? null,
-      isPreview: i === 0 || !!v.isPreview,
-      ...(i === 0 || (v.isPreview && loggedIn) ? { videoId: v.id } : {}),
-      thumbnailUrl: `/api/v1/courses/${courseId}/lessons/${i + 1}/thumbnail?v=${new Date(v.updatedAt).getTime()}`,
-    }));
+  withPositions(videos).map((v) => ({
+    position: v.position,
+    title: v.title,
+    duration: v.duration ?? null,
+    isPreview: v.position === 1 || !!v.isPreview,
+    ...(v.position === 1 || (v.isPreview && loggedIn) ? { videoId: v.id } : {}),
+    thumbnailUrl: `/api/v1/courses/${courseId}/lessons/${v.position}/thumbnail?v=${new Date(v.updatedAt).getTime()}`,
+  }));
 
 // Public (optionalAuth). A lesson id is a stream key, so only owner, admin and enrolled get videos[].
 export const getCourse = catchAsyncError(async (req: Request, res: Response, next: NextFunction) => {
