@@ -1,33 +1,136 @@
+// Dummy pipeline: proves Jenkins -> GitHub (github-pat) -> minikube in test-namespace, before D2
+// replaces this file with the real per-service pipeline (deploy/local/README.md §6.5).
 pipeline {
-    agent { 
-        node {
-            label 'jenkins-agent-goes-here'
-            }
-      }
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout()   // the Checkout stage does it, so the job works pasted inline or from SCM
+        timeout(time: 15, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+
+    parameters {
+        string(name: 'BRANCH', defaultValue: 'master', description: 'Branch to check out')
+        booleanParam(name: 'BREAK_IT', defaultValue: false, description: 'Deploy a tag that does not exist, to prove the rollback')
+    }
+
+    environment {
+        PATH      = "/opt/homebrew/bin:/usr/local/bin:${env.HOME}/.docker/bin:${env.PATH}"
+        REPO_URL  = 'https://github.com/kumarkshitij171/LearnSphere.git'
+        PROFILE   = 'minikube'      // the minikube profile, and the kubectl context pinned on every call
+        NAMESPACE = 'test-namespace'
+        APP       = 'dummy'
+        IMAGE     = 'learnsphere-dummy'
+        TAG       = "${params.BREAK_IT ? 'does-not-exist' : env.BUILD_NUMBER}"
+    }
+
     stages {
-        stage('Build') {
+        stage('Checkout') {
             steps {
-                echo "Building.."
+                git branch: "${params.BRANCH ?: 'master'}", credentialsId: 'github-pat', url: env.REPO_URL
+                sh 'git log -1 --format="checked out %h %s"'
+            }
+        }
+
+        stage('Preflight') {
+            steps {
                 sh '''
-                echo "doing build stuff.."
+                    kubectl version --client
+                    helm version --short
+                    minikube -p "$PROFILE" status
+                    kubectl --context "$PROFILE" get nodes
                 '''
             }
         }
-        stage('Test') {
+
+        stage('Build image in Minikube') {
+            when { expression { !params.BREAK_IT } }
             steps {
-                echo "Testing.."
+                // Minikube runs containerd (no Docker daemon), so the image is built inside it.
                 sh '''
-                echo "doing test stuff..
+                    mkdir -p .dummy-image
+                    cat > .dummy-image/Dockerfile <<EOF
+FROM nginx:1.27-alpine
+RUN echo "learnsphere dummy build $BUILD_NUMBER" > /usr/share/nginx/html/index.html
+EOF
+                    minikube -p "$PROFILE" image build -t "$IMAGE:$TAG" .dummy-image
                 '''
             }
         }
-        stage('Deliver') {
+
+        stage('Namespace') {
             steps {
-                echo 'Deliver....'
                 sh '''
-                echo "doing delivery stuff.."
+                    kubectl --context "$PROFILE" create namespace "$NAMESPACE" --dry-run=client -o yaml \
+                      | kubectl --context "$PROFILE" apply -f -
                 '''
             }
+        }
+
+        stage('Deploy to Minikube') {
+            steps {
+                sh '''
+                    kubectl --context "$PROFILE" -n "$NAMESPACE" apply -f - <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: $APP
+  labels: { app: $APP }
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app: $APP }
+  template:
+    metadata:
+      labels: { app: $APP }
+    spec:
+      containers:
+        - name: $APP
+          image: $IMAGE:$TAG
+          imagePullPolicy: IfNotPresent
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: $APP
+spec:
+  selector: { app: $APP }
+  ports: [{ port: 80, targetPort: 80 }]
+EOF
+                    kubectl --context "$PROFILE" -n "$NAMESPACE" rollout status deployment/$APP --timeout=90s
+                '''
+            }
+        }
+
+        stage('Smoke test') {
+            steps {
+                sh '''
+                    kubectl --context "$PROFILE" -n "$NAMESPACE" run "smoke-$BUILD_NUMBER" --rm -i --restart=Never \
+                      --image=curlimages/curl:8.11.1 -- curl -sf "http://$APP/" | tee smoke.out
+                    grep -q "build $BUILD_NUMBER" smoke.out
+                '''
+            }
+        }
+    }
+
+    post {
+        failure {
+            sh '''
+                kubectl --context "$PROFILE" -n "$NAMESPACE" rollout undo deployment/$APP || true
+                kubectl --context "$PROFILE" -n "$NAMESPACE" rollout status deployment/$APP --timeout=90s || true
+                kubectl --context "$PROFILE" -n "$NAMESPACE" get pods -l app=$APP || true
+            '''
         }
     }
 }
