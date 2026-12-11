@@ -91,7 +91,7 @@ Recorded because they are the kind of thing that quietly misleads:
 | Root `CLAUDE.md` says the general rate limit is 100 req | It is `RATE_LIMIT_MAX` or **1000** per IP per 15 min (`backend/app.ts:44`) |
 | Backend port | `5000` everywhere — settled 29 Nov 2026 (§9) |
 | Transcoder port | `7000` everywhere — settled 29 Nov 2026 (§9) |
-| `deploy/lms-deployment.yaml` | Declares `containerPort: 3000` for the backend and 1 replica everywhere. Does not match any service's real port — §8 |
+| `deploy/local/lms-deployment.yaml` | Declares `containerPort: 3000` for the backend and 1 replica everywhere. Does not match any service's real port — §8 |
 | `order-service/pom.xml` | Java 17 / Boot 4.1.1 / `com.learnsphere.order_service`, against a design that says Java 21 / Boot 4.0.3 / `com.lms.order_service`. **Decision: align the scaffold to `notification-service`** — Phase 1 of its design |
 
 ---
@@ -411,7 +411,7 @@ first real payment rather than after.
 
 ## 8. Deployment
 
-`deploy/` holds a Jenkins-in-Docker `Dockerfile`, a `Jenkinsfile`, and
+`deploy/local/` holds a Jenkins-in-Docker `Dockerfile`, a `Jenkinsfile`, and
 `lms-deployment.yaml`. **The manifests do not currently describe this system** —
 the backend is declared on `containerPort: 3000`, every deployment is one
 replica, and `order-service` is absent. They are a starting point, not a

@@ -591,7 +591,7 @@ Never hand-write an endpoint at a call site.
 `index.ts` uses `PORT || 5000`. `frontend/src/config/env.ts` defaults
 `apiBaseUrl` to `http://localhost:5001`, and the README documents `5001`. It
 works only because the frontend's env var is usually set. **Pick one and fix
-`.env.sample`, the README and `deploy/lms-deployment.yaml` together** — that
+`.env.sample`, the README and `deploy/local/lms-deployment.yaml` together** — that
 manifest currently declares `containerPort: 3000` for this service, which
 matches nothing.
 

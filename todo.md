@@ -357,14 +357,14 @@ there are none.
 - [x] **Settle the port disagreements.** Done 29 Nov 2026: `5000`/`7000` everywhere (only `frontend/src/config/env.ts`'s fallbacks were off). `backend` defaults to `5000` and the
       frontend expects `5001`; the transcoder defaults to `7000` and the frontend
       expects `7070`. One decision, then fix `.env.sample`, `frontend/src/config/env.ts`,
-      `README.md` and `deploy/lms-deployment.yaml` **together** (`ARCHITECTURE.md` §9)
+      `README.md` and `deploy/local/lms-deployment.yaml` **together** (`ARCHITECTURE.md` §9)
 - [ ] **Metrics.** `micrometer-registry-prometheus` in both Spring services
       (Actuator is already on the classpath), Prometheus + Grafana
 - [ ] **Tracing.** OpenTelemetry, with the trace id propagated onto Kafka headers
       so a purchase can be followed across four processes
 - [ ] **Alerts that matter:** outbox depth rising, any amount mismatch, any
       invalid webhook signature, DLQ non-zero, `PENDING` order backlog growing
-- [ ] **Fix `deploy/lms-deployment.yaml`** — it declares `containerPort: 3000`
+- [ ] **Fix `deploy/local/lms-deployment.yaml`** — it declares `containerPort: 3000`
       for the backend, one replica everywhere, and no `order-service`
 - [ ] **Health probes** on every service; readiness gated on the datastore
 - [ ] **Ingress with one origin**, path-routed, so the auth cookie keeps working

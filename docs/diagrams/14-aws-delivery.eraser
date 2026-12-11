@@ -1,0 +1,87 @@
+// LearnSphere on AWS: Jenkins -> ECR -> Argo CD -> EKS, each service deployed separately (cloud-architecture-diagram)
+// Source of truth: deploy/aws/README.md. Keep both in step.
+// Exported as deploy/aws/images/aws-eks-architecture.png - re-export after every edit.
+// Corrects the first PNG: EKS nodes pull the images (not Secrets Manager); External Secrets writes the Secrets;
+// the datastore steps are named A2 and A3, so "stage" means one thing.
+
+title LearnSphere on AWS - Jenkins, ECR, Argo CD, EKS (phases A0-A4)
+
+You [icon: user, label: "You - Build with Parameters, one job and one BRANCH per service"]
+GitHub [icon: github, label: "GitHub master - deploy/aws/values/<service>.yaml holds image.tag"]
+Browser [icon: monitor, label: "Browser - https://learnsphere.<domain>"]
+
+Mac [color: gray, label: "This Mac - no cluster credentials"] {
+  Jenkins [icon: jenkins, label: "Jenkins - test, build arm64, push, commit image.tag to master"]
+  Terraform [icon: terraform, label: "Terraform - persistent/ kept, cluster/ destroyed between sessions"]
+}
+
+Registry [color: orange, label: "ECR"] {
+  Images [icon: aws-elastic-container-registry, label: "learnsphere/<service>:<tree-hash> - immutable, scanned"]
+  Chart [icon: helm, label: "learnsphere/charts/service - versioned Helm chart"]
+}
+
+Edge [color: gray, label: "Edge"] {
+  Route53 [icon: aws-route-53, label: "Route 53"]
+  NLB [icon: aws-elastic-load-balancing, label: "NLB with ACM TLS"]
+}
+
+EKS [color: blue, label: "EKS - Graviton t4g.large x 2 - namespace learnsphere"] {
+  ArgoCD [icon: argo, label: "Argo CD - one Application per service, chart version pinned"]
+  Gateway [icon: envoy, label: "Envoy Gateway - the same HTTPRoutes as local"]
+  Frontend [icon: nextjs, label: "frontend :3000"]
+  Backend [icon: nodejs, label: "backend :5000"]
+  Transcoder [icon: nodejs, label: "video-transcoder :7000"]
+  OrderSvc [icon: java, label: "order-service :8086"]
+  Notify [icon: java, label: "notification-service :8085"]
+  ESO [icon: key, label: "External Secrets - writes backend-secrets and the rest"]
+}
+
+AwsServices [color: purple, label: "AWS services"] {
+  SecretsManager [icon: aws-secrets-manager, label: "Secrets Manager - learnsphere/prod/*"]
+  PodIdentity [icon: aws-identity-and-access-management, label: "Pod Identity roles - backend and transcoder"]
+  S3 [icon: aws-simple-storage-service, label: "S3 raw, processed, course-assets - CloudFront in A4"]
+}
+
+DataA2 [color: green, label: "Datastores in A2 - StatefulSets on EBS"] {
+  PgPod [icon: postgresql, label: "postgres"]
+  RedisPod [icon: redis, label: "redis"]
+  KafkaPod [icon: kafka, label: "kafka"]
+  MongoPod [icon: mongodb, label: "mongo"]
+}
+
+DataA3 [color: green, label: "Datastores in A3 - managed, one store per step"] {
+  RDS [icon: aws-rds, label: "RDS PostgreSQL"]
+  ElastiCache [icon: aws-elasticache, label: "ElastiCache Redis"]
+  MSK [icon: aws-msk, label: "MSK"]
+  Atlas [icon: mongodb, label: "MongoDB Atlas on AWS"]
+}
+
+// delivery - no cluster credentials leave AWS
+You > Jenkins: Build with Parameters
+Jenkins > GitHub: checkout BRANCH - then commit image.tag to master
+Jenkins > Images: push with the ecr-push key
+Jenkins > Chart: publish when the chart changes
+ArgoCD > GitHub: watch one values file per service
+ArgoCD > Chart: render the pinned version
+ArgoCD > Backend: sync one service - migration hook first
+EKS > Images: nodes pull with their IAM role
+
+// requests
+Browser > Route53
+Route53 > NLB
+NLB > Gateway
+Gateway > Frontend
+Gateway > Backend
+Gateway > OrderSvc
+
+// secrets and AWS access
+SecretsManager > ESO
+PodIdentity > Backend
+PodIdentity > Transcoder
+Backend > S3
+Transcoder > S3
+
+// datastores
+Backend > DataA2
+DataA2 > DataA3: A3 replaces them one at a time
+Terraform > AwsServices: provisions

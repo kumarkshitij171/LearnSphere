@@ -1,0 +1,60 @@
+// LearnSphere - local CI/CD: Jenkins (Homebrew) -> Docker Hub -> minikube, deployed with Helm (cloud-architecture-diagram)
+// Source of truth: deploy/local/README.md, revision 2 (11 Dec 2026). Keep both in step.
+// Exported as deploy/local/images/local-cicd-architecture.png - re-export after every edit.
+
+title LearnSphere - Local CI/CD and minikube
+
+You [icon: user, label: "You - git push <branch>, then Build with Parameters"]
+GitHub [icon: github, label: "GitHub - BRANCH, default master"]
+DockerHub [icon: docker, label: "Docker Hub - <user>/learnsphere-<service>:<tree-hash>"]
+Browser [icon: monitor, label: "Browser - http://learnsphere.localhost"]
+
+Mac [color: gray, label: "This Mac"] {
+  Jenkins [icon: jenkins, label: "Jenkins - Homebrew, 127.0.0.1:8090, one job per service, 1 executor"]
+  Docker [icon: docker, label: "Docker Desktop - build test, then runtime (arm64, non-root)"]
+  Helm [icon: helm, label: "helm upgrade --install <service> --rollback-on-failure"]
+  Tunnel [icon: terminal, label: "minikube tunnel - 127.0.0.1:80"]
+}
+
+Cluster [color: blue, label: "minikube - namespace learnsphere"] {
+  Gateway [icon: envoy, label: "Envoy Gateway - one HTTPRoute per service"]
+  Backend [icon: nodejs, label: "backend :5000 - first, D0-D2"]
+  Frontend [icon: nextjs, label: "frontend :3000 - D3a"]
+  Notify [icon: java, label: "notification-service :8085 - D3b"]
+  Transcoder [icon: nodejs, label: "video-transcoder :7000 - D3c"]
+  OrderSvc [icon: java, label: "order-service :8086 - D3d"]
+}
+
+Platform [color: green, label: "minikube - release platform"] {
+  Postgres [icon: postgresql, label: "postgres 15 - schemas public and orders"]
+  Redis [icon: redis, label: "redis 7"]
+  Kafka [icon: kafka, label: "kafka 7.8.3 KRaft"]
+  LocalStack [icon: aws, label: "localstack 4.14 - S3 in memory"]
+  Mongo [icon: mongodb, label: "mongo 7 - from D3b"]
+}
+
+// delivery
+You > GitHub: git push
+You > Jenkins: Build with Parameters
+Jenkins > GitHub: checkout BRANCH with github-pat
+Jenkins > Docker: test then build
+Docker > DockerHub: push with the read/write token
+Jenkins > Helm: deploy
+Helm > Cluster: as jenkins-deployer - no access to Secrets
+DockerHub > Cluster: pull with dockerhub-pull - read-only
+
+// requests - the allow-list in deploy/local/README.md section 6.3
+Browser > Tunnel
+Tunnel > Gateway
+Gateway > Frontend: /
+Gateway > Backend: /api/v1/users /courses /video-upload and the rest
+Gateway > OrderSvc: /api/v1/orders /webhooks /mock-gateway
+Gateway > Notify: /api/v1/notifications/inbox and /devices only
+Gateway > Transcoder: /api/video-transcoder
+Gateway > LocalStack: host storage.learnsphere.localhost
+
+// the backend's datastores
+Backend > Postgres
+Backend > Redis
+Backend > Kafka
+Backend > LocalStack

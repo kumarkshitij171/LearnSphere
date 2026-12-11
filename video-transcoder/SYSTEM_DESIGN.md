@@ -639,7 +639,7 @@ This service defaults to `7000`; `frontend/src/config/env.ts` defaults
 `:5001` while the backend defaults to `5000`. Two different off-by-one-service
 mismatches, both hidden by env vars normally being set. Settle them in one
 change across `.env.example`, `frontend/src/config/env.ts`, the README and
-`deploy/lms-deployment.yaml` — `../ARCHITECTURE.md` §9.
+`deploy/local/lms-deployment.yaml` — `../ARCHITECTURE.md` §9.
 
 ---
 

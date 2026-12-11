@@ -17,10 +17,26 @@ losing access to the tool.
 | `06-order-state-machine.eraser` | Flow Chart | Order and Payment State Machines |
 | `07-data-model.eraser` | Entity Relationship | LearnSphere Data Model |
 | `08-service-split.eraser` | Cloud Architecture | Service Split - Today vs Target |
+| `09-local-cicd.eraser` | Cloud Architecture | LearnSphere - Local CI/CD and minikube (**proposed**; not yet pasted into Eraser) |
 | `10-ai-tutor.eraser` | Cloud Architecture | AI Tutor - Ingestion, Typing and Voice (**designed, not built**; not yet pasted into Eraser) |
 | `11-public-course-page.eraser` | Sequence | Public Course Page - Curriculum, Thumbnails, Free Previews |
+| `12-service-deploy-pipeline.eraser` | Flow Chart | One Service Deploy - Jenkins job to Helm release (**proposed**; not yet pasted into Eraser) |
+| `13-secrets-local.eraser` | Cloud Architecture | Secrets - Jenkins credentials vs Kubernetes Secrets (**proposed**; not yet pasted into Eraser) |
+| `14-aws-delivery.eraser` | Cloud Architecture | LearnSphere on AWS - Jenkins, ECR, Argo CD, EKS (**proposed**; not yet pasted into Eraser) |
 
-`09` is reserved for the local CI/CD diagram planned in `deploy/README.md`.
+## Deploy diagrams are also exported as PNGs
+
+The deploy READMEs embed these four as PNGs. After editing a source, export it from Eraser and save
+it over the same file name, so the READMEs need no change:
+
+| Source | PNG |
+| --- | --- |
+| `09-local-cicd.eraser` | `deploy/local/images/local-cicd-architecture.png` |
+| `12-service-deploy-pipeline.eraser` | `deploy/local/images/service-deploy-pipeline.png` |
+| `13-secrets-local.eraser` | `deploy/local/images/secrets-separation.png` |
+| `14-aws-delivery.eraser` | `deploy/aws/images/aws-eks-architecture.png` |
+
+Until that first export, the PNGs show the first deploy plan (Kustomize, `kubectl apply`).
 
 ## Which diagram answers which question
 
@@ -36,6 +52,10 @@ losing access to the tool.
 | What changes when `backend` splits? | 08 |
 | How does a lesson become captions, answers and a quiz? | 10 |
 | What does a visitor see before buying, and how do free previews play? | 11 |
+| How does code on my laptop reach minikube? | 09 |
+| What happens when I deploy one service, and how does it fail safely? | 12 |
+| Where does each secret live, and who can read it? | 13 |
+| How does a deploy reach AWS? | 14 |
 
 ## Editing
 

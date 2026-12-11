@@ -367,7 +367,7 @@ handling silently.
 backend defaults to `5000` (`backend/index.ts:14`) and the transcoder to `7000`
 (`video-transcoder/src/index.ts`). It works only because the env vars are
 usually set, which is the worst kind of working. Fix `.env.sample`, this file's
-defaults, the README and `deploy/lms-deployment.yaml` **in one change** —
+defaults, the README and `deploy/local/lms-deployment.yaml` **in one change** —
 `../ARCHITECTURE.md` §9 tracks the decision.
 
 ---

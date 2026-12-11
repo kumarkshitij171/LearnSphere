@@ -1,0 +1,38 @@
+// One service deploy, end to end: a local Jenkins job becomes a Helm release (flowchart-diagram)
+// Source of truth: deploy/local/README.md sections 1 and 6.5, revision 2 (11 Dec 2026). Keep both in step.
+// Exported as deploy/local/images/service-deploy-pipeline.png - re-export after every edit.
+
+title One Service Deploy - Jenkins job to Helm release (example backend)
+
+direction right
+
+Trigger [shape: oval, label: "Build with Parameters on job backend - BRANCH and FORCE_REBUILD"]
+Checkout [label: "checkout BRANCH with github-pat"]
+Plan [label: "TAG = git rev-parse HEAD:backend"]
+OnHub [shape: diamond, label: "tag already on Docker Hub and no FORCE_REBUILD?"]
+Test [label: "docker build --target test (Jest) and helm lint"]
+Build [label: "docker build --target runtime then push with a throwaway DOCKER_CONFIG"]
+Deploy [label: "helm upgrade --install backend --rollback-on-failure"]
+Migrate [shape: diamond, label: "migration hook: prisma migrate deploy succeeds?"]
+Rollout [shape: diamond, label: "new pod ready within 10 minutes?"]
+Smoke [shape: diamond, label: "helm test backend passes?"]
+Done [shape: oval, label: "live - the other four services untouched"]
+Red [shape: oval, label: "job red - no image pushed"]
+Rolled [shape: oval, label: "Helm returns backend to its previous revision - job red"]
+Rollback [shape: oval, label: "helm rollback backend - job red"]
+
+Trigger > Checkout
+Checkout > Plan
+Plan > OnHub
+OnHub > Deploy: yes - skip the build
+OnHub > Test: no
+Test > Red: red test
+Test > Build: green
+Build > Deploy
+Deploy > Migrate
+Migrate > Rolled: no - old pods keep serving
+Migrate > Rollout: yes
+Rollout > Rolled: no
+Rollout > Smoke: yes
+Smoke > Rollback: no
+Smoke > Done: yes

@@ -24,7 +24,7 @@ is roadmap, not a bug — it appears here only when it is currently exploitable 
 |---|---|---|---|---|---|
 | B-002 | high | transcoder · security | HLS is served by video id with no entitlement check; anyone holding an id can stream | known since design | deferred |
 | B-003 | medium | frontend · commerce | Buy panel gives up polling after ~6 min, before the sweeper can settle the order; once showed a stuck "Buy now" spinner | 2026-11-03 | open |
-| B-006 | medium | deploy | `deploy/lms-deployment.yaml` declares `containerPort: 3000` for the backend, one replica everywhere, no `order-service` | known since design | open |
+| B-006 | medium | deploy | `deploy/local/lms-deployment.yaml` declares `containerPort: 3000` for the backend, one replica everywhere, no `order-service` | known since design | open |
 | B-007 | medium | frontend · upload | Upload has no progress on the direct PUT and polling has no honest terminal message | known since design | open |
 | B-008 | medium | frontend · playback | `masterPlaylistUrl` returns a URL for a video that has no `hlsMasterPath`, turning a UI state into a player 404 | known since design | open |
 | B-009 | medium | backend · data | Deleting a course with paid enrolments orphans receipts; there is no soft-delete policy | known since design | open |
@@ -69,7 +69,7 @@ is 5 min, the sweeper settles a webhook-less order after ~10 min. Seen in the Ra
 (`todo.md` P0 Phase 4). *Fix:* keep the "still waiting — you can leave this page" state indefinitely
 and reconcile on next visit; find the path that left the spinner on.
 
-**B-006 — manifests.** Ports are settled (backend `5000`, transcoder `7000`); `deploy/lms-deployment.yaml` still says `3000` for the backend and has no `order-service`.
+**B-006 — manifests.** Ports are settled (backend `5000`, transcoder `7000`); `deploy/local/lms-deployment.yaml` still says `3000` for the backend and has no `order-service`.
 
 **B-013 — LocalStack amnesia.** Seen this session: every existing lesson's poster 404'd after a
 restart. *Fix options:* enable LocalStack persistence in `docker-compose.yml`, or a `make reseed`
